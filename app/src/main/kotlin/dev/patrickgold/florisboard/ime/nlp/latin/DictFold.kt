@@ -117,11 +117,12 @@ object DictFold {
      * `tools/glide-dict/generate.py` (`fold_accents`) applies the same rule when it decides which
      * spellings of a Polish word belong in the dictionary; the two must agree.
      */
-    private fun stripAccents(word: String): String = Normalizer.normalize(word, Normalizer.Form.NFD)
-        .asSequence()
-        .filter { it.category != CharCategory.NON_SPACING_MARK }
-        .joinToString("")
-        .lowercase()
+    private fun stripAccents(word: String): String {
+        // Most Romanian keys in the two context tables are already plain ASCII.
+        if (word.all { it.code < 128 }) return word.lowercase()
+        val decomposed = Normalizer.normalize(word, Normalizer.Form.NFD)
+        return decomposed.filterNot { it.category == CharCategory.NON_SPACING_MARK }.lowercase()
+    }
 
     fun foldAccents(word: String): String = stripAccents(word)
         .replace("œ", "oe")
