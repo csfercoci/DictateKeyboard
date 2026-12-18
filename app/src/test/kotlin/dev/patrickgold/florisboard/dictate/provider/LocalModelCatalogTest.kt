@@ -441,6 +441,23 @@ class LocalModelCatalogTest {
     }
 
     @Test
+    fun `SpeD includes the external weights and the indexed vocabulary required by Sherpa`() {
+        val files = LocalModelCatalog.SPED_PARAKEET_RO_110M.files.filter { it.destName != vad }
+        assertEquals(
+            mapOf(model to "model.onnx", "model.onnx.data" to "model.onnx.data", tokens to "vocab.txt"),
+            files.associate { it.destName to it.url.substringAfterLast('/') },
+        )
+        val revision = files.map { it.url.substringBeforeLast('/') }.distinct().single().substringAfterLast('/')
+        assertTrue(revision.matches(Regex("[0-9a-f]{40}")))
+        // Reference serialization from onnx.helper.set_model_props on an empty ModelProto.
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(spedSherpaMetadata())
+        assertEquals(
+            "9d3366cd5c785db3b741019c1bb903a7170a5048f590e8358f026de16f7534db",
+            digest.joinToString("") { "%02x".format(it) },
+        )
+    }
+
+    @Test
     fun `every downloadable file is verifiable`() {
         for (spec in LocalModelCatalog.all + LocalModelCatalog.SMART_TURN) {
             for (file in spec.files) {

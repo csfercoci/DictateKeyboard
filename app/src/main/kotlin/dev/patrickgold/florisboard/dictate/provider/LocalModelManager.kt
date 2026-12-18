@@ -87,6 +87,10 @@ object LocalModelManager {
                 completed += f.sizeBytes.coerceAtLeast(0L)
                 onProgress(completed, total)
             }
+            // Patch only the verified SpeD export, while it is still in the staging directory.
+            if (spec == LocalModelCatalog.SPED_PARAKEET_RO_110M) {
+                File(tmpDir, LocalTranscriptionProvider.MODEL).appendBytes(spedSherpaMetadata())
+            }
             // Swap staging dir into place atomically (same filesystem); copy-fallback if rename fails.
             finalDir.deleteRecursively()
             finalDir.parentFile?.mkdirs()
@@ -140,4 +144,32 @@ object LocalModelManager {
             }
         }
     }
+}
+
+/**
+ * The pinned SpeD export targets onnx-asr and has no metadata. Sherpa requires these fields
+ * when opening a NeMo CTC model. ONNX ModelProto.metadata_props (field 14) is a repeated
+ * protobuf string pair, so appending entries preserves the graph and its external data offsets.
+ */
+internal fun spedSherpaMetadata(): ByteArray {
+    val bytes = java.io.ByteArrayOutputStream()
+    fun entry(key: String, value: String) {
+        val name = key.encodeToByteArray()
+        val data = value.encodeToByteArray()
+        val length = 4 + name.size + data.size
+        require(length < 128) // All three lengths fit a single protobuf varint byte.
+        bytes.write(0x72) // ModelProto.metadata_props
+        bytes.write(length)
+        bytes.write(0x0a) // StringStringEntryProto.key
+        bytes.write(name.size)
+        bytes.write(name)
+        bytes.write(0x12) // StringStringEntryProto.value
+        bytes.write(data.size)
+        bytes.write(data)
+    }
+    entry("vocab_size", "1025")
+    entry("subsampling_factor", "8")
+    entry("normalize_type", "per_feature")
+    entry("model_type", "EncDecCTCModelBPE")
+    return bytes.toByteArray()
 }

@@ -882,11 +882,10 @@ object LocalModelCatalog {
         ),
     )
 
-    /**
-     * SpeD ParakeetRo 110M ONNX (community Romanian-specialized NeMo CTC model). Downloaded directly from
-     * the upstream Hugging Face repository by request; file sizes/checksums are intentionally left
-     * unspecified here until the upstream mirror pins them for reproducible verification.
-     */
+    // Keep graph, external weights and indexed vocabulary on the same immutable revision.
+    private const val SPED_URL = "https://huggingface.co/AlinClaudiu/SpeD-ParakeetRo-110M-onnx/" +
+        "resolve/00a8da4a703581e9d815fef2023e966b48ec76df"
+
     val SPED_PARAKEET_RO_110M = LocalModelSpec(
         id = "sped-parakeetro-110m",
         displayName = "SpeD ParakeetRo 110M",
@@ -898,14 +897,16 @@ object LocalModelCatalog {
         kind = LocalModelKind.NEMO_CTC,
         files = listOf(
             LocalModelFile(
-                "https://huggingface.co/AlinClaudiu/SpeD-ParakeetRo-110M-onnx/resolve/main/model.onnx",
-                LocalTranscriptionProvider.MODEL,
-                0L,
+                "$SPED_URL/model.onnx", LocalTranscriptionProvider.MODEL, 15_472_040,
+                "c5ffc434d9f16d9ba257f380b3634b7ca19ef9b5b7420489705669539e2a640d",
             ),
             LocalModelFile(
-                "https://huggingface.co/AlinClaudiu/SpeD-ParakeetRo-110M-onnx/resolve/main/tokens.txt",
-                LocalTranscriptionProvider.TOKENS,
-                0L,
+                "$SPED_URL/model.onnx.data", "model.onnx.data", 437_082_116,
+                "81e884781377a1365802777295dec05c068e4005be9f657a5519994a5071544b",
+            ),
+            LocalModelFile(
+                "$SPED_URL/vocab.txt", LocalTranscriptionProvider.TOKENS, 10_111,
+                "1f32243970d6d9cb0a4036953aa4f11847002bf90cf0f0ad6dccfe37b0b9d104",
             ),
             VAD_FILE,
         ),
