@@ -1769,10 +1769,6 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "spelling__language_mode",
             default = SpellingLanguageMode.USE_KEYBOARD_SUBTYPES,
         )
-        val useContacts = boolean(
-            key = "spelling__use_contacts",
-            default = true,
-        )
         val useUdmEntries = boolean(
             key = "spelling__use_udm_entries",
             default = true,
@@ -1781,6 +1777,7 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
 
     val suggestion = Suggestion()
     inner class Suggestion {
+        val contactSuggestions = boolean(key = "suggestion__contact_suggestions", default = false)
         val api30InlineSuggestionsEnabled = boolean(
             key = "suggestion__api30_inline_suggestions_enabled",
             default = true,

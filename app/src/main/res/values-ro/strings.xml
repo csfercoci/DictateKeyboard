@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="contact_suggestions_title">Sugestii din contacte</string>
+    <string name="contact_suggestions_off">Dezactivate · Apasă pentru sugestii locale de nume, adrese de e-mail și numere de telefon. Contactele rămân pe dispozitiv.</string>
+    <string name="contact_suggestions_on">Activate · Apasă pentru dezactivare. Sugestiile sunt ascunse în câmpurile de parolă și în modul incognito.</string>
+</resources>

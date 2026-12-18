@@ -22,8 +22,10 @@ import android.view.ViewGroup
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -52,7 +54,7 @@ import org.florisboard.lib.compose.florisHorizontalScroll
 import org.florisboard.lib.snygg.SnyggSinglePropertySet
 import org.florisboard.lib.snygg.ui.rememberSnyggThemeQuery
 
-val InlineSuggestionsChipMargin = PaddingValues(5.dp)
+val InlineSuggestionsChipMargin = PaddingValues(horizontal = 3.dp, vertical = 3.dp)
 
 var CachedInlineSuggestionsChipStyleSet: SnyggSinglePropertySet? = null
 
@@ -88,9 +90,9 @@ fun InlineSuggestionsUi(
             // may reuse this slot for a different suggestion when the autofill service refreshes its
             // list, and then hand a still-attached view to a second holder (issue #287).
             key(suggestionView) {
-                var chipPos by remember { mutableStateOf(IntOffset.Zero) }
-                val corderRadius = dimensionResource(R.dimen.suggestions_chip_corner_radius)
-                val shape = remember(corderRadius) { RoundedCornerShape(corderRadius) }
+                var chipPos by remember { mutableStateOf<IntOffset?>(null) }
+                val cornerRadius = dimensionResource(R.dimen.suggestions_chip_corner_radius)
+                val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
                 AndroidView(
                     modifier = Modifier
                         .onGloballyPositioned { chipPos = it.positionInParent().toIntOffset() }
@@ -107,18 +109,34 @@ fun InlineSuggestionsUi(
                     update = { view ->
                         view.isZOrderedOnTop = isZOrderedOnTop
                         // TODO scroll clip can probably also be done in Jetpack Compose
+                        val position = chipPos
+                        if (position == null || scrollState.viewportSize == 0 || view.width == 0) {
+                            view.clipBounds = null
+                            view.visibility = View.VISIBLE
+                            return@AndroidView
+                        }
                         val xMin = scrollState.value
                         val xMax = scrollState.value + scrollState.viewportSize
                         view.clipBounds = android.graphics.Rect(
-                            (xMin - chipPos.x).coerceAtLeast(0),
+                            (xMin - position.x).coerceAtLeast(0),
                             0,
-                            (xMax - chipPos.x).coerceAtMost(view.width),
+                            (xMax - position.x).coerceAtMost(view.width),
                             view.height,
                         )
                         view.visibility = if (view.clipBounds.isEmpty) View.INVISIBLE else View.VISIBLE
                     },
                 )
             }
+        }
+        // Android credentials always come first. Address and phone completions remain reachable.
+        for (offer in contactOffers(inline = true)) {
+            CandidateItem(
+                candidate = offer.candidate,
+                displayMode = CandidatesDisplayMode.DYNAMIC_SCROLLABLE,
+                modifier = Modifier.fillMaxHeight().widthIn(max = 220.dp),
+                onClick = offer.accept,
+                longPressDelay = 500L,
+            )
         }
     }
 }

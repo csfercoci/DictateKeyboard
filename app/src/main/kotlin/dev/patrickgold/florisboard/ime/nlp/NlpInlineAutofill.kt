@@ -24,10 +24,7 @@ import android.view.inputmethod.InlineSuggestion
 import android.view.inputmethod.InlineSuggestionInfo
 import android.widget.inline.InlineContentView
 import androidx.annotation.RequiresApi
-import dev.patrickgold.florisboard.lib.devtools.flogInfo
 import dev.patrickgold.florisboard.lib.devtools.flogWarning
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +32,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 
 data class NlpInlineAutofillSuggestion(
     val info: InlineSuggestionInfo,
@@ -47,8 +43,6 @@ object NlpInlineAutofill {
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
-    private val setterGuard = Mutex()
-
     val suggestions: StateFlow<List<NlpInlineAutofillSuggestion>>
         field = MutableStateFlow(emptyList())
 
@@ -59,7 +53,6 @@ object NlpInlineAutofill {
         val sequenceId = generateSequenceId()
 
         if (rawSuggestions.isEmpty()) {
-            clearInlineSuggestions(sequenceId)
             return false
         }
 
@@ -74,54 +67,39 @@ object NlpInlineAutofill {
             } else {
                 Size(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
-            val latch = CountDownLatch(rawSuggestions.size)
-            val suggestionsArray = Array<NlpInlineAutofillSuggestion?>(rawSuggestions.size) { null }
-
-            flogInfo { "showInlineSuggestions: [${sequenceId}] start inflating suggestions" }
-            for ((index, rawSuggestion) in rawSuggestions.withIndex()) {
-                rawSuggestion.inflate(context, size, context.mainExecutor) { view ->
-                    suggestionsArray[index] = NlpInlineAutofillSuggestion(rawSuggestion.info, view)
-                    latch.countDown()
+            // Callbacks run on the main executor. Publish each usable view immediately, preserving
+            // provider order even if a sibling fails to inflate or never calls back.
+            val rows = arrayOfNulls<NlpInlineAutofillSuggestion>(rawSuggestions.size)
+            for ((index, suggestion) in rawSuggestions.withIndex()) {
+                if (currentSequenceId.get() != sequenceId) break
+                try {
+                    suggestion.inflate(context, size, context.mainExecutor) { view ->
+                        if (view != null && currentSequenceId.get() == sequenceId) {
+                            rows[index] = NlpInlineAutofillSuggestion(suggestion.info, view)
+                            publish(sequenceId, rows.filterNotNull().sortedByDescending { it.info.isPinned })
+                        }
+                    }
+                } catch (_: IllegalArgumentException) {
+                    flogWarning { "Autofill provider rejected inline suggestion size" }
                 }
             }
-
-            if (!latch.await(2_000, TimeUnit.MILLISECONDS)) {
-                flogWarning { "showInlineSuggestions: [${sequenceId}] timed out while waiting for all " +
-                    "suggestions to inflate" }
-                return@launch
-            }
-
-            val inflatedSuggestions = suggestionsArray.filterNotNull().sortedByDescending { it.info.isPinned }
-            setterGuard.lock()
-            flogInfo { "showInlineSuggestions: [${sequenceId}] successfully inflated " +
-                "${inflatedSuggestions.count { it.view != null }} out of ${inflatedSuggestions.size} suggestions" }
-            if (currentSequenceId.get() == sequenceId) {
-                flogInfo { "showInlineSuggestions: [${sequenceId}] setting suggestions" }
-                suggestions.value = inflatedSuggestions
-            } else {
-                flogWarning { "showInlineSuggestions: [${sequenceId}] seqId != current, skip setting suggestions" }
-            }
-            setterGuard.unlock()
         }
 
         return true
     }
 
     fun clearInlineSuggestions() {
-        // Increment sequence id to invalidate eventual pending suggestions
-        clearInlineSuggestions(generateSequenceId())
+        generateSequenceId()
     }
 
-    private fun clearInlineSuggestions(sequenceId: Int) {
-        scope.launch {
-            setterGuard.lock()
-            flogInfo { "clearInlineSuggestions: [${sequenceId}] clearing suggestions" }
-            suggestions.value = emptyList()
-            setterGuard.unlock()
-        }
+    @Synchronized
+    private fun publish(sequenceId: Int, rows: List<NlpInlineAutofillSuggestion>) {
+        if (sequenceId == currentSequenceId.get()) suggestions.value = rows
     }
 
+    @Synchronized
     private fun generateSequenceId(): Int {
+        suggestions.value = emptyList()
         return currentSequenceId.incrementAndGet()
     }
 }

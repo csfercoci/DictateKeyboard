@@ -109,7 +109,7 @@ private const val CLASSIC_MAX_EMOJI = 3
 private const val CANDIDATE_MIN_FONT_RATIO = 0.75f
 
 @Composable
-fun CandidatesRow(modifier: Modifier = Modifier) {
+internal fun CandidatesRow(modifier: Modifier = Modifier, contacts: List<ContactOffer> = emptyList()) {
     val prefs by FlorisPreferenceStore
     val context = LocalContext.current
     val keyboardManager by context.keyboardManager()
@@ -117,10 +117,17 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
     val subtypeManager by context.subtypeManager()
 
     val scope = rememberCoroutineScope()
-    val displayMode by prefs.suggestion.displayMode.collectAsState()
+    val preferredMode by prefs.suggestion.displayMode.collectAsState()
     // Off by default — the strip belongs to the suggestions, and this only borrows it (issue #335).
     val showSelectionCounter = rememberSelectionCounterVisible()
-    val candidates by nlpManager.activeCandidatesFlow.collectAsState()
+    val ordinary by nlpManager.activeCandidatesFlow.collectAsState()
+    val candidates = if (contacts.isEmpty()) ordinary else buildList {
+        val first = if (contacts.first().candidate.secondaryText == null) 1 else 0
+        addAll(ordinary.take(first))
+        addAll(contacts.map { it.candidate })
+        addAll(ordinary.drop(first))
+    }.distinctBy { it.text.toString().lowercase() }
+    val displayMode = if (contacts.isEmpty()) preferredMode else CandidatesDisplayMode.DYNAMIC_SCROLLABLE
     // Read once per composition instead of a synchronous pref get() per candidate on every keystroke
     // (the candidates row recomposes on each character — issue: typing jank).
     val longPressDelay by prefs.keyboard.longPressDelay.collectAsState()
@@ -191,6 +198,7 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
                 // Held in a local: the row is no longer a prefix of [candidates] once an emoji annexes
                 // it, so an index back into that list would commit the wrong thing.
                 val item = candidate
+                val contact = contacts.firstOrNull { it.candidate === item }
                 // No hairline between two clipboard chips: they are pills with outlines of their own, and
                 // a clip that yields several chips (the clip plus the address, link or number pulled out of
                 // it) is one offer, not a list of alternatives to be ruled off from each other.
@@ -232,11 +240,12 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
                     },
                     onClick = {
                         FlorisImeService.inputFeedbackController()?.keyPress()
-                        keyboardManager.commitCandidate(item)
+                        if (contact != null) contact.accept() else keyboardManager.commitCandidate(item)
                     },
                     onLongPress = {
                         val candidateItem = item
                         when {
+                            contact != null -> false
                             // Clipboard suggestions keep their existing "long-press to forget" behaviour.
                             candidateItem is ClipboardSuggestionCandidate -> {
                                 nlpManager.removeSuggestion(subtypeManager.activeSubtype, candidateItem)
@@ -297,7 +306,7 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun CandidateItem(
+internal fun CandidateItem(
     candidate: SuggestionCandidate,
     displayMode: CandidatesDisplayMode,
     modifier: Modifier = Modifier,

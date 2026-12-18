@@ -46,6 +46,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,7 +193,15 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
 
     val smartbarLayout by prefs.smartbar.layout.collectAsState()
     val flipToggles by prefs.smartbar.flipToggles.collectAsState()
-    val sharedActionsExpanded by prefs.smartbar.sharedActionsExpanded.collectAsState()
+    val contacts = if (!shouldShowInlineSuggestionsUi && smartbarLayout != SmartbarLayout.ACTIONS_ONLY) {
+        contactOffers()
+    } else emptyList()
+    // Contacts are deliberately kept out of the NLP and learning pipelines. The ordinary
+    // candidate list can therefore be empty even while the user is completing an address.
+    val actionsExpanded by prefs.smartbar.sharedActionsExpanded.collectAsState()
+    val hasOffers = contacts.isNotEmpty() || shouldShowInlineSuggestionsUi
+    val manualActions = remember(hasOffers, shouldShowInlineSuggestionsUi) { mutableStateOf(false) }
+    val sharedActionsExpanded = if (hasOffers) manualActions.value else actionsExpanded
     val extendedActionsExpanded by prefs.smartbar.extendedActionsExpanded.collectAsState()
 
     val shouldAnimate by prefs.smartbar.sharedActionsExpandWithAnimation.collectAsState()
@@ -219,7 +228,7 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
     // The contextual on-selection strip belongs to the PANEL layout; in ROW mode the always-on prompt
     // row above the Smartbar already shows every prompt, so the strip would be redundant.
     val dictatePromptsLayout by prefs.dictate.promptsLayout.collectAsState()
-    val showDictatePromptStrip = dictateRewordingEnabled &&
+    val showDictatePromptStrip = !shouldShowInlineSuggestionsUi && dictateRewordingEnabled &&
         dictatePromptsLayout == DictatePromptsLayout.PANEL &&
         hasDictateSelection &&
         dictatePrompts.isNotEmpty()
@@ -234,7 +243,9 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
                 if (/* was */ sharedActionsExpanded) {
                     keyboardManager.activeState.isActionsOverflowVisible = false
                 }
-                scope.launch {
+                if (hasOffers) {
+                    manualActions.value = !sharedActionsExpanded
+                } else scope.launch {
                     prefs.smartbar.sharedActionsExpanded.set(!sharedActionsExpanded)
                 }
             },
@@ -302,7 +313,7 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
                 if (shouldShowInlineSuggestionsUi) {
                     InlineSuggestionsUi(inlineSuggestions)
                 } else {
-                    CandidatesRow()
+                    CandidatesRow(contacts = contacts)
                 }
             }
             this@CenterContent.AnimatedVisibility(
@@ -467,7 +478,7 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
                 } else if (shouldShowInlineSuggestionsUi) {
                     InlineSuggestionsUi(inlineSuggestions)
                 } else {
-                    CandidatesRow()
+                    CandidatesRow(contacts = contacts)
                 }
             }
 

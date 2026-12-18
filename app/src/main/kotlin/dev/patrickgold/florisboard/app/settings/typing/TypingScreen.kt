@@ -16,6 +16,13 @@
 
 package dev.patrickgold.florisboard.app.settings.typing
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -82,6 +89,28 @@ fun TypingScreen() = FlorisScreen {
                 modifier = Modifier.settingsSearchAnchor("pref__suggestion__enabled__label"),
                 title = stringRes(R.string.pref__suggestion__enabled__label),
                 summary = stringRes(R.string.pref__suggestion__enabled__summary),
+            )
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val contactsEnabled by prefs.suggestion.contactSuggestions.collectAsState()
+            val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                scope.launch { prefs.suggestion.contactSuggestions.set(granted) }
+            }
+            val granted = context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+            Preference(
+                icon = Icons.Default.Contacts,
+                modifier = Modifier.settingsSearchAnchor("contact_suggestions_title"),
+                title = stringRes(R.string.contact_suggestions_title),
+                summary = stringRes(
+                    if (contactsEnabled && granted) R.string.contact_suggestions_on else R.string.contact_suggestions_off,
+                ),
+                onClick = {
+                    if (granted) {
+                        scope.launch { prefs.suggestion.contactSuggestions.set(!contactsEnabled) }
+                    } else {
+                        permission.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                },
             )
             SwitchPreference(
                 prefs.suggestion.autoCorrect,
@@ -217,15 +246,6 @@ fun TypingScreen() = FlorisScreen {
                 title = stringRes(R.string.pref__spelling__language_mode__label),
                 entries = enumDisplayEntriesOf(SpellingLanguageMode::class),
                 enabledIf = { florisSpellCheckerEnabled.value },
-            )
-            SwitchPreference(
-                prefs.spelling.useContacts,
-                icon = Icons.Default.Contacts,
-                modifier = Modifier.settingsSearchAnchor("pref__spelling__use_contacts__label"),
-                title = stringRes(R.string.pref__spelling__use_contacts__label),
-                summary = stringRes(R.string.pref__spelling__use_contacts__summary),
-                enabledIf = { florisSpellCheckerEnabled.value },
-                visibleIf = { false }, // For now
             )
             SwitchPreference(
                 prefs.spelling.useUdmEntries,

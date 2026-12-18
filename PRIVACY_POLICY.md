@@ -402,13 +402,21 @@ does not require us to collect more information just to be able to (Art. 12(2)).
 | `VIBRATE` | Optional haptic feedback. |
 | `POST_NOTIFICATIONS` | To show status notifications (e.g. transcription progress) on Android 13+. |
 | `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_MICROPHONE` | To keep recording while the floating button is in use over another app, and to finish a transcription for a connected watch. |
+| `READ_CONTACTS` | Optional local contact suggestions, off by default. |
 | `FOREGROUND_SERVICE_DATA_SYNC` | To keep downloading an on-device model when you leave the App. |
 | `com.android.vending.BILLING` | To buy Dictate Cloud credit through Google Play — only if you choose to. |
 | Accessibility service | The optional floating dictation button; see section 2.7. |
 
 The App requests the microphone permission only for dictation and uses it only
-while you are actively recording. **The App does not request access to your
-contacts.**
+while you are actively recording.
+
+**Contact suggestions** are off by default. If you enable them under Typing and
+grant Android contacts permission, the keyboard reads names, email addresses or
+phone numbers to match the field you are typing in. Matching happens on the device.
+The lookup does not save the address book to disk or send it to a server. Selecting
+a suggestion inserts it into the receiving app like typed text. Password fields
+and incognito mode are excluded. You can turn suggestions off under Typing or
+revoke Contacts access in Android settings.
 
 You can teach the App a contact's name so it stops autocorrecting it, and that
 works without giving it your address book: you either pick a single contact in

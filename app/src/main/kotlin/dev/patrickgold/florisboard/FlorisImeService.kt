@@ -98,7 +98,6 @@ private var FlorisImeServiceReference = WeakReference<FlorisImeService?>(null)
 class FlorisImeService : LifecycleInputMethodService() {
     companion object {
         private val InlineSuggestionUiSmallestSize = Size(0, 0)
-        private val InlineSuggestionUiBiggestSize = Size(Int.MAX_VALUE, Int.MAX_VALUE)
 
         fun currentInputConnection(): InputConnection? {
             return FlorisImeServiceReference.get()?.currentInputConnection
@@ -615,7 +614,7 @@ class FlorisImeService : LifecycleInputMethodService() {
         }
         val spec = InlinePresentationSpec.Builder(
             InlineSuggestionUiSmallestSize,
-            InlineSuggestionUiBiggestSize,
+            Size(resources.displayMetrics.widthPixels.coerceAtLeast(1), Int.MAX_VALUE),
         ).run {
             setStyle(stylesBundle)
             build()

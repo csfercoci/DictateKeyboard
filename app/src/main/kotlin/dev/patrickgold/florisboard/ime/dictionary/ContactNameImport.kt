@@ -19,12 +19,8 @@ import java.nio.charset.Charset
 /**
  * Names from the address book, turned into personal-dictionary entries (issue #264).
  *
- * A keyboard that autocorrects a colleague's surname into something else is the complaint this
- * answers — but a keyboard asking for `READ_CONTACTS` is the single most suspicious thing a keyboard
- * can do, and that permission would then sit in every installation's Play listing, including all the
- * ones that never wanted the feature. So the address book is never opened here. Names arrive only
- * along two paths the user walks themselves: the system contact picker, which grants read access to
- * exactly the one contact they tapped and needs no permission at all, and a contacts file they
+ * This manual import is independent of optional contact suggestions. It needs no
+ * address-book permission. The user picks one contact or a contacts file they
  * exported and chose in the file dialog.
  *
  * What comes in is written to the personal dictionary with no language attached, which the rest of

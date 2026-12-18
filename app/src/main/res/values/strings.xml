@@ -1090,7 +1090,7 @@
     <string name="apptour61__autocorrect_body">The rule deciding whether a word could be corrected let through a finger that slid most of the way to the next key — but never one that landed on it squarely, which is the ordinary typo. That is fixed, and how eagerly it corrects is now yours to set. The word space is about to take is marked in your accent colour, and backspace right after a correction gives back exactly what you typed.</string>
     <string name="apptour61__contacts_eyebrow">Contacts</string>
     <string name="apptour61__contacts_title">Names it stops underlining</string>
-    <string name="apptour61__contacts_body">Your contacts\' names can go into the personal dictionary, so the keyboard stops treating them as typos and starts suggesting them. It does not ask for access to your address book — you pick the names yourself, or import a vCard. Nothing is read that you did not hand over.</string>
+    <string name="apptour61__contacts_body">Your contacts\' names can go into the personal dictionary, so the keyboard stops treating them as typos and starts suggesting them. Pick names or import a vCard without granting contacts access. For live suggestions, enable Contact suggestions in Typing.</string>
     <string name="apptour61__models_eyebrow">Gemini and Deepgram Flux</string>
     <string name="apptour61__models_title">Two providers that got better at listening</string>
     <string name="apptour61__models_body">Google shipped speech-to-text models of its own, so Gemini no longer transcribes with a chat model under instruction — and it can do it live now too. Deepgram\'s Flux decides for itself when you have stopped talking instead of waiting out a silence timer. And if you speak more than one language, you can now say which ones instead of picking one and hoping.</string>
@@ -2876,4 +2876,7 @@
     <string name="translate__missing" comment="{language} is one or more language names">{language} is not downloaded</string>
     <string name="translate__failed">Translation failed</string>
     <string name="translate__unsupported">Translation is not available on this device</string>
+    <string name="contact_suggestions_title">Contact suggestions</string>
+    <string name="contact_suggestions_off">Off · Tap to allow local suggestions for names, email addresses and phone numbers. Contacts stay on this device.</string>
+    <string name="contact_suggestions_on">On · Tap to stop suggesting contacts. Hidden in passwords and incognito mode.</string>
 </resources>

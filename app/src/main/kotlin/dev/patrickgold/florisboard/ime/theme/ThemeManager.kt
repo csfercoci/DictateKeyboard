@@ -199,9 +199,13 @@ class ThemeManager(context: Context) {
     @SuppressLint("RestrictedApi")
     @RequiresApi(Build.VERSION_CODES.R)
     fun createInlineSuggestionUiStyleBundle(context: Context): Bundle? {
-        val styleSet = CachedInlineSuggestionsChipStyleSet ?: return null
-        val bgColor = styleSet.background(default = Color.White)
-        val fgColor = styleSet.foreground(default = Color.Black)
+        val styleSet = CachedInlineSuggestionsChipStyleSet
+        val dark = (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val fallbackBg = if (dark) Color(0xFF252529) else Color(0xFFF4F4F6)
+        val fallbackFg = if (dark) Color.White else Color.Black
+        val bgColor = styleSet?.background(default = fallbackBg) ?: fallbackBg
+        val fgColor = styleSet?.foreground(default = fallbackFg) ?: fallbackFg
 
         val bgDrawableId = R.drawable.inline_autofill_chip_bg
         val bgDrawable = Icon.createWithResource(context, bgDrawableId).apply {
@@ -229,7 +233,7 @@ class ThemeManager(context: Context) {
                 context.resources.getDimension(R.dimen.suggestion_chip_fg_title_margin_bottom).toInt(),
             )
             setTextColor(fgColor.toArgb())
-            setTextSize(16f)
+            setTextSize(15f)
             build()
         }
         val subtitleStyle = TextViewStyle.Builder().run {
@@ -240,7 +244,7 @@ class ThemeManager(context: Context) {
                 context.resources.getDimension(R.dimen.suggestion_chip_fg_subtitle_margin_bottom).toInt(),
             )
             setTextColor(ColorUtils.setAlphaComponent(fgColor.toArgb(), 150))
-            setTextSize(14f)
+            setTextSize(13f)
             build()
         }
         val suggestionStyle = InlineSuggestionUi.newStyleBuilder().run {

@@ -10,6 +10,8 @@
          will not let in-app products be created at all. -->
     <uses-permission android:name="com.android.vending.BILLING"/>
 
+    <!-- Optional local completions, requested only from Typing settings. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS"/>
     <!-- Permission needed to record audio for Dictate voice transcription -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
 
