@@ -1749,7 +1749,7 @@ object DictateController {
                 recorder = RecordingController(appContext).also {
                     it.start(audioSource, pcmSink, onCaptureLost = { reason ->
                         onCaptureRouteLost(appContext, reason)
-                    }, startRequestedAt = startRequestedAt)
+                    }, startRequestedAt = startRequestedAt, maxCaptureFrameMs = realtimeSession?.maxCaptureFrameMs)
                 }
                 Log.i(
                     LATENCY_LOG_TAG,

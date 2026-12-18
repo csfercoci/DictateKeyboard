@@ -99,11 +99,15 @@ class RecordingController(private val context: Context) {
         pcmSink: ((pcm16: ByteArray, len: Int) -> Unit)? = null,
         onCaptureLost: ((reason: String) -> Unit)? = null,
         startRequestedAt: Long = SystemClock.elapsedRealtime(),
+        maxCaptureFrameMs: Int? = null,
     ) {
         if (recording) return
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL, ENCODING)
         require(minBuf > 0) { "AudioRecord unavailable on this device" }
+        // Keep the native ring buffer large enough for scheduling stalls and route swaps. Only cap
+        // the blocking read: splitting a full buffer afterwards would already have delayed the audio.
         val bufferSize = minBuf * 2
+        val readBytes = captureReadBytes(bufferSize, maxCaptureFrameMs)
         val rec = acquire(audioSource, bufferSize) ?: error("AudioRecord failed to initialize")
         val file = File(context.cacheDir, AUDIO_FILE_NAME)
         val out = try {
@@ -129,7 +133,7 @@ class RecordingController(private val context: Context) {
         longestSilentMs = 0L
         rec.startRecording()
         thread = Thread {
-            val buf = ByteArray(bufferSize)
+            val buf = ByteArray(readBytes)
             // When the first of an unbroken run of failed reads happened, or 0 while frames are arriving.
             var failingSince = 0L
             // The same, for frames that arrive but contain nothing but zeros.
@@ -460,6 +464,13 @@ class RecordingController(private val context: Context) {
         private const val CHANNELS = 1
         private const val BITS_PER_SAMPLE = 16
         private const val WAV_HEADER_SIZE = AudioWav.HEADER_SIZE
+
+        internal fun captureReadBytes(bufferBytes: Int, maxFrameMs: Int?): Int {
+            if (maxFrameMs == null) return bufferBytes
+            require(maxFrameMs > 0)
+            val samples = SAMPLE_RATE * maxFrameMs.toLong() / 1000
+            return minOf(bufferBytes.toLong(), samples * CHANNELS * (BITS_PER_SAMPLE / 8)).toInt()
+        }
 
         /**
          * How many bytes at the end of the current segment belong to the next one when it is cut at

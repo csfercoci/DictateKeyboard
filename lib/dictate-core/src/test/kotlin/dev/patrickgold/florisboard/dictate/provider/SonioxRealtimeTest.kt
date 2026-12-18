@@ -23,6 +23,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -37,10 +38,11 @@ class SonioxRealtimeTest : FunSpec({
     /** Records what a session hands the dictation engine, in order. */
     class Recorder : RealtimeCallbacks {
         val partials = mutableListOf<String>()
+        val firstPartial = CountDownLatch(1)
         val finals = mutableListOf<String>()
         val errors = mutableListOf<Throwable>()
         val closed = CountDownLatch(1)
-        override fun onPartial(text: String) { synchronized(this) { partials += text } }
+        override fun onPartial(text: String) { synchronized(this) { partials += text; firstPartial.countDown() } }
         override fun onFinalSegment(text: String) { synchronized(this) { finals += text } }
         override fun onTranscriptReplaced(text: String) { synchronized(this) { finals.clear(); finals += text } }
         override fun onError(t: Throwable) { synchronized(this) { errors += t } }
@@ -77,6 +79,39 @@ class SonioxRealtimeTest : FunSpec({
             // Soniox refuses a second key that differs from the header's (400), so none is sent at all.
             config.containsKey("api_key") shouldBe false
             config["model"]!!.jsonPrimitive.content shouldBe "stt-rt-v5"
+        }
+    }
+
+    test("one short microphone frame reaches Soniox after config and produces a preview before stop") {
+        val out = Recorder()
+        val messages = LinkedBlockingQueue<String>()
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.isEmpty()) {
+                        webSocket.send("""{"tokens":[{"text":"Bună","is_final":true}],"finished":true}""")
+                        webSocket.close(1000, null)
+                    } else {
+                        messages += Json.parseToJsonElement(text).jsonObject["audio_format"]!!.jsonPrimitive.content
+                    }
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    messages += "audio:${bytes.size}"
+                    webSocket.send("""{"tokens":[{"text":"Bun","is_final":false}]}""")
+                }
+            }))
+            val session = open(server, out)
+            session.maxCaptureFrameMs shouldBe 20
+            val bytes = session.maxCaptureFrameMs!! * 16 * 2
+            session.sendAudio(ByteArray(bytes), bytes)
+            out.firstPartial.await(5, TimeUnit.SECONDS) shouldBe true
+            messages.toList() shouldContainExactly listOf("pcm_s16le", "audio:640")
+            out.partials shouldContainExactly listOf("Bun")
+            session.finish()
+            out.closed.await(5, TimeUnit.SECONDS) shouldBe true
+            out.finals shouldContainExactly listOf("Bună")
+            out.errors.shouldBeEmpty()
         }
     }
 

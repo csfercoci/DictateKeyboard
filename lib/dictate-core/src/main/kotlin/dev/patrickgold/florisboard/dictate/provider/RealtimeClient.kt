@@ -179,7 +179,11 @@ internal class SendBufferSocketFactory(
     private val delegate: SocketFactory = SocketFactory.getDefault(),
 ) : SocketFactory() {
 
-    private fun Socket.limited(): Socket = apply { runCatching { sendBufferSize = sendBufferBytes } }
+    private fun Socket.limited(): Socket = apply {
+        runCatching { sendBufferSize = sendBufferBytes }
+        // A 20 ms PCM frame fits in a single packet. Don't wait for an ACK to send the next one.
+        runCatching { tcpNoDelay = true }
+    }
 
     override fun createSocket(): Socket = delegate.createSocket().limited()
 
@@ -425,6 +429,8 @@ private class SonioxRealtimeSession(
 
     private val languageHints = languageHintsOf(language, expectedLanguages)
     private val terms = VocabularyField.SONIOX.fit(vocabulary)
+
+    override val maxCaptureFrameMs: Int get() = 20
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var ws: WebSocket? = null

@@ -62,6 +62,9 @@ data class RealtimeRequest(
  * waiting for a final result. All methods are safe to call from the audio/capture thread.
  */
 interface RealtimeSession {
+    /** Cap the duration of a blocking microphone read. Null keeps the device's usual read size. */
+    val maxCaptureFrameMs: Int? get() = null
+
     /** Push [len] bytes of mono 16-bit LE PCM (at [RealtimeRequest.sampleRate]) to the provider. */
     fun sendAudio(pcm16: ByteArray, len: Int)
 
