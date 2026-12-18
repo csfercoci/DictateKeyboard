@@ -131,6 +131,7 @@ import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Orchestrates the dictation flow that fuses the recording, the provider layer and the editor: tap
@@ -1735,7 +1736,7 @@ object DictateController {
                     // Off the main thread: opening the stream builds an HTTP client and a WebSocket, and
                     // doing that inline stalled the UI thread long enough for Android to cancel the
                     // in-flight touch — which killed push-to-talk ~90 ms into a hold (#235).
-                    !segmented -> withContext(Dispatchers.IO) { openRealtimeSession(appContext) }
+                    !segmented -> withContext(Dispatchers.IO) { openRealtimeSession(appContext, startRequestedAt) }
                     segmentVad != null -> { val v = segmentVad!!; { pcm, len -> v.feed(pcm, len) } }
                     else -> null
                 }
@@ -2890,7 +2891,7 @@ object DictateController {
      * (which feeds captured 16 kHz frames, resampled per provider). Returns null when realtime does not
      * apply or the session can't be created — the caller then records normally (batch).
      */
-    private fun openRealtimeSession(appContext: Context): ((ByteArray, Int) -> Unit)? {
+    private fun openRealtimeSession(appContext: Context, startRequestedAt: Long): ((ByteArray, Int) -> Unit)? {
         realtimeHidden = false
         // System voice input (#67) always records in plain batch mode — the RecognitionService callback
         // returns one final result, so there's no realtime streaming/composing to wire up here.
@@ -2997,7 +2998,12 @@ object DictateController {
             // The seam — separator, first letter, end — is settled before the first word goes in (#443,
             // #476) and then travels with the preview, so the finalize replaces like with like, and a
             // provider revising its first word cannot make the capital come and go.
-            if (realtimeShown.isEmpty()) dictationSeam = seamFor(appContext, own)
+            if (realtimeShown.isEmpty()) {
+                val seam = seamFor(appContext, own)
+                // Loading the casing dictionary can suspend. A newer preview may already be visible.
+                if (realtimeCancelled || _interimText.value != full || realtimeHidden) return
+                dictationSeam = seam
+            }
             val body = dictationSeam.body(own)
             val shown = if (own.isEmpty()) "" else dictationSeam.lead + body + dictationSeam.trail(body)
             runCatching { outSink.setDictationPreview(shown, realtimeShown.toString()) }
@@ -3008,13 +3014,39 @@ object DictateController {
         // Read once for the whole session rather than per piece, so a subtype switch mid-dictation cannot
         // leave one transcript joined by two different conventions.
         val tightening = appContext.transcriptTighteningSymbols()
+        // Soniox sends a complete snapshot every time. If the editor is busy, keep just the latest
+        // pending snapshot. Spoken command detection must still inspect every revision.
+        val pendingPreview = if (api == RealtimeApi.SONIOX && commandWord.isEmpty()) {
+            AtomicReference<String?>(null)
+        } else null
         val callbacks = object : RealtimeCallbacks {
+            private var firstText = true
+
             override fun onPartial(text: String) {
                 // Stamped here rather than in showLive: this is when the provider spoke, which is what the
                 // tail wait on stop is measuring — not when a queued coroutine got around to the field.
-                realtimeLastTextAt = SystemClock.elapsedRealtime()
+                val receivedAt = SystemClock.elapsedRealtime()
+                realtimeLastTextAt = receivedAt
+                if (pendingPreview != null && pendingPreview.getAndSet(text) != null) return
                 scope.launch {
-                    showLive(TranscriptJoin.join(realtimeFinal.toString(), text, tightening))
+                    val latest = pendingPreview?.getAndSet(null) ?: text
+                    val measure = api == RealtimeApi.SONIOX && firstText && latest.isNotBlank()
+                    if (measure) firstText = false
+                    val dispatchedAt = if (measure) SystemClock.elapsedRealtime() else 0L
+                    val full = if (realtimeFinal.isEmpty()) {
+                        latest.trim()
+                    } else {
+                        TranscriptJoin.join(realtimeFinal.toString(), latest, tightening)
+                    }
+                    showLive(full)
+                    if (measure) {
+                        Log.i(
+                            LATENCY_LOG_TAG,
+                            "phase=sonioxFirstText totalMs=${receivedAt - startRequestedAt} " +
+                                "queueMs=${dispatchedAt - receivedAt} " +
+                                "previewMs=${SystemClock.elapsedRealtime() - dispatchedAt} hidden=$realtimeHidden",
+                        )
+                    }
                 }
             }
             override fun onFinalSegment(text: String) {

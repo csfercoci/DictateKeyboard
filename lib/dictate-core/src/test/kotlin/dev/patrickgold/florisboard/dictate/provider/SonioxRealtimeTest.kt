@@ -115,6 +115,28 @@ class SonioxRealtimeTest : FunSpec({
         }
     }
 
+    test("duplicate hypotheses and promotions to final skip redraws but keep later corrections") {
+        val out = Recorder()
+        MockWebServer().use { server ->
+            server.enqueue(
+                answering(
+                    """{"tokens":[]}""",
+                    """{"tokens":[{"text":"Vreau sa"}]}""",
+                    """{"tokens":[{"text":"Vreau"},{"text":" sa"}]}""",
+                    """{"tokens":[{"text":"Vreau","is_final":true},{"text":" sa"}]}""",
+                    """{"tokens":[{"text":" să"}]}""",
+                    """{"tokens":[{"text":" să","is_final":true},{"text":" fac"}]}""",
+                    """{"tokens":[{"text":" fac","is_final":true}],"finished":true}""",
+                ),
+            )
+            open(server, out)
+            out.closed.await(5, TimeUnit.SECONDS) shouldBe true
+            out.partials shouldContainExactly listOf("Vreau sa", "Vreau să", "Vreau să fac")
+            out.finals shouldContainExactly listOf("Vreau să fac")
+            out.errors.shouldBeEmpty()
+        }
+    }
+
     test("a refused key is reported as an error, not as a dictation that said nothing") {
         val out = Recorder()
         MockWebServer().use { server ->

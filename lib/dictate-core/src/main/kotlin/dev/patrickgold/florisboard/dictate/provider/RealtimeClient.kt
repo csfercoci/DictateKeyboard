@@ -434,6 +434,7 @@ private class SonioxRealtimeSession(
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var ws: WebSocket? = null
+    private var previousTail = ""
     private val permanent = StringBuilder()
     private val audioGate = RealtimeAudioGate()
     @Volatile private var done = false
@@ -460,6 +461,7 @@ private class SonioxRealtimeSession(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (done) return
             val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
             // An error ends the stream, and whatever it had transcribed is not the whole dictation:
             // failing makes the controller transcribe the recording instead.
@@ -469,18 +471,36 @@ private class SonioxRealtimeSession(
                 return
             }
             obj["tokens"]?.jsonArray?.let { tokens ->
+                val confirmedBefore = permanent.length
                 val tail = StringBuilder()
                 for (tk in tokens) {
                     val o = tk.jsonObject
                     val txt = o["text"]?.jsonPrimitive?.content ?: continue
                     if (o["is_final"]?.jsonPrimitive?.booleanOrNull == true) permanent.append(txt) else tail.append(txt)
                 }
-                callbacks.onPartial(permanent.toString() + tail)
+                // Only the old provisional suffix can change. Soniox often confirms words that
+                // were already on screen. Keep the confirmation, but don't copy the entire dictation
+                // or schedule another editor update when the visible text stayed the same.
+                val nextTail = tail.toString()
+                val revision = if (confirmedBefore == permanent.length) {
+                    nextTail
+                } else {
+                    permanent.substring(confirmedBefore) + nextTail
+                }
+                val changed = revision != previousTail
+                previousTail = nextTail
+                if (changed) {
+                    callbacks.onPartial(buildString(permanent.length + nextTail.length) {
+                        append(permanent)
+                        append(nextTail)
+                    })
+                }
             }
             if (obj["finished"]?.jsonPrimitive?.booleanOrNull == true) finalizeAndClose(webSocket)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (done) return // cancellation or an error frame already ended this session
             android.util.Log.w("DictateRT", "soniox realtime WS failed (http=${response?.code}): ${t.message}")
             emitError(t)
         }
