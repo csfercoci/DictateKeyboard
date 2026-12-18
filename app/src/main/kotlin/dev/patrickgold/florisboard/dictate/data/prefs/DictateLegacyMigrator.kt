@@ -15,10 +15,14 @@ import androidx.compose.ui.graphics.Color
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.dictate.DictateLanguages
 import dev.patrickgold.florisboard.dictate.DictatePromptsLayout
+import dev.patrickgold.florisboard.dictate.DictateReasoningEffort
+import dev.patrickgold.florisboard.dictate.migratedChatReasoning
 import dev.patrickgold.florisboard.dictate.provider.DictateProxyType
 import dev.patrickgold.florisboard.dictate.provider.ProviderAccount
 import dev.patrickgold.florisboard.dictate.provider.ProviderAccounts
+import dev.patrickgold.florisboard.dictate.provider.ProviderRegistry
 import dev.patrickgold.florisboard.dictate.provider.ProxyConfig
+import dev.patrickgold.florisboard.dictate.provider.chatModelFor
 import java.net.Proxy
 import java.util.Locale
 import dev.patrickgold.florisboard.ime.core.Subtype
@@ -357,6 +361,108 @@ object DictateLegacyMigrator {
         if (prefs.dictate.pushToTalkDefaultMigrated.get()) return
         prefs.dictate.pushToTalk.set(true)
         prefs.dictate.pushToTalkDefaultMigrated.set(true)
+    }
+
+    /**
+     * Moves "Trust user certificates" from the app onto each account (issue #383).
+     *
+     * Every account that existed while the app-wide switch was on keeps trusting them, so nothing that
+     * worked stops working: someone behind a company's TLS-inspecting proxy needed it for every provider.
+     * What changes is the next account, which starts without and has to be switched on for itself.
+     * Idempotent: the old switch is turned off once its value has moved.
+     */
+    suspend fun migrateTrustUserCertsToAccountsIfNeeded() {
+        val prefs by FlorisPreferenceStore
+        if (!prefs.dictate.trustUserCertificates.get()) return
+        val keyring = prefs.dictate.providerAccounts.get()
+        prefs.dictate.providerAccounts.set(
+            keyring.copy(accounts = keyring.accounts.mapValues { (_, account) -> account.copy(trustUserCerts = true) }),
+        )
+        prefs.dictate.trustUserCertificates.set(false)
+    }
+
+    /**
+     * Takes transcription off an account that cannot transcribe where it points (provider catalog,
+     * 2026-11-04): the active provider becomes the on-device engine, a fallback is switched off.
+     *
+     * SiliconFlow's International region serves no speech-to-text, measured, so an account on it stopped
+     * being one a dictation can go to; before, it failed every recording with "Model disabled". On-device is
+     * where the app sends someone without a usable provider anyway, and its SenseVoice covers the Chinese
+     * this provider was added for. Runs at start, after a restore, and whenever an account is saved, with
+     * [keyring] as it is about to be stored. Idempotent: a provider that transcribes is left alone.
+     */
+    suspend fun moveTranscriptionOffUnsupportedAccounts(keyring: ProviderAccounts? = null) {
+        val prefs by FlorisPreferenceStore
+        val accounts = keyring ?: prefs.dictate.providerAccounts.get()
+        fun transcribes(id: String): Boolean {
+            val preset = ProviderRegistry.byId(id) ?: return true
+            return ProviderRegistry.transcribesAt(preset, accounts.getOrEmpty(id).customBaseUrl)
+        }
+        if (!transcribes(prefs.dictate.transcriptionProviderId.get())) {
+            prefs.dictate.transcriptionProviderId.set(ProviderRegistry.LOCAL.id)
+        }
+        if (!transcribes(prefs.dictate.transcriptionFallbackId.get())) prefs.dictate.transcriptionFallbackId.set("")
+    }
+
+    /**
+     * Moves the global "Reasoning effort" into each account (provider catalog, 2026-11-04).
+     *
+     * The setting was one word for every provider, and the words belong to the model: Luna takes none and
+     * Sol does not, Groq's gpt-oss takes only low to high. Each account with a chat model gets the old choice
+     * in the words its model takes ([migratedChatReasoning]); an account that already has one keeps it.
+     * Idempotent: the old setting is reset once its value has moved, as with the certificates above.
+     */
+    suspend fun migrateReasoningToAccountsIfNeeded() {
+        val prefs by FlorisPreferenceStore
+        val global = prefs.dictate.rewordingReasoningEffort.get()
+        val custom = prefs.dictate.rewordingReasoningEffortCustom.get()
+        if (global == DictateReasoningEffort.OFF && custom.isBlank()) return
+        val keyring = prefs.dictate.providerAccounts.get()
+        prefs.dictate.providerAccounts.set(
+            keyring.copy(
+                accounts = keyring.accounts.mapValues { (_, account) ->
+                    val preset = when {
+                        account.isCustom -> ProviderRegistry.custom(account.customBaseUrl)
+                        else -> ProviderRegistry.byId(account.providerId)
+                    }
+                    if (preset == null || !preset.capabilities.chat || account.chatReasoning.isNotBlank()) {
+                        account
+                    } else {
+                        account.copy(
+                            chatReasoning = migratedChatReasoning(global, custom, preset, chatModelFor(account, preset)),
+                        )
+                    }
+                },
+            ),
+        )
+        prefs.dictate.rewordingReasoningEffort.set(DictateReasoningEffort.OFF)
+        prefs.dictate.rewordingReasoningEffortCustom.set("")
+    }
+
+    /**
+     * One-time switch onto word learning (issues #318, #375), now the default.
+     *
+     * The same trade as the hold-to-record switch above, for the same reason: word learning shipped off,
+     * three screens deep, and a personal vocabulary that only the users who went looking for it ever get
+     * is most of the feature not existing. The reporter's words for it were that a core keyboard feature
+     * should not have to be discovered.
+     *
+     * This writes over a deliberate "off" — nothing distinguishes that from a default never touched — so
+     * the release carrying it **must** say so in its what's-new, with where to switch it back. What makes
+     * that defensible rather than merely noted: every learned word stays on the device, is listed one by
+     * one in Typing › User dictionaries › Learned words with a delete beside it, and nothing is learned in
+     * incognito mode, in password fields, or from anything that was not typed key by key.
+     *
+     * Deliberately does **not** also switch the internal user dictionary back on. Learning needs it —
+     * promotion writes there — but that dictionary changes which words are suggested, and reaching that
+     * far into someone's settings for a feature they did not ask for is a different thing from restoring
+     * a default. Where it is off, the Learned-words screen now says so and points at the switch.
+     */
+    suspend fun migrateWordLearningDefaultIfNeeded() {
+        val prefs by FlorisPreferenceStore
+        if (prefs.suggestion.learnTypedWordsDefaultMigrated.get()) return
+        prefs.suggestion.learnTypedWords.set(true)
+        prefs.suggestion.learnTypedWordsDefaultMigrated.set(true)
     }
 
     /**

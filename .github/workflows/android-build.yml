@@ -34,6 +34,13 @@ jobs:
       - name: Fetch sherpa-onnx + ORT runtime artifacts
         run: ./tools/fetch-sherpa-onnx.sh
 
+      - name: Build the ARM64 Bergamot translation library
+        run: |
+          ndk=$(awk -F'"' '/^ndk =/ {print $2}' gradle/tools.versions.toml)
+          cmake=$(awk -F'"' '/^cmake =/ {print $2}' gradle/tools.versions.toml)
+          sdkmanager "ndk;$ndk" "cmake;$cmake"
+          bash tools/bergamot/build-android.sh
+
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 

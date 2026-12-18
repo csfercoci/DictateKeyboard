@@ -70,6 +70,16 @@ class ShouldPackTest {
     }
 
     @Test
+    fun `nothing is packed into a container the provider refuses`() {
+        // Azure's MAI models refuse M4A (measured 2026-11-03); the WAV fits its 300 MiB for over two hours.
+        val azure = ProviderRegistry.AZURE.acceptedAudioContainers
+        assertFalse(DictateController.shouldPack(seconds(60 * 30), mib(300), azure))
+        // A provider that takes M4A, or one whose formats are unknown, is packed as before.
+        assertTrue(DictateController.shouldPack(seconds(60 * 14), known, ProviderRegistry.OPENAI.acceptedAudioContainers))
+        assertTrue(DictateController.shouldPack(seconds(60 * 14), known, emptySet()))
+    }
+
+    @Test
     fun `an unknown limit is not read as permission`() {
         // 0 means "no figure documented", not "no ceiling". A big recording is packed either way.
         assertTrue(pack(mib(20), unknown))
@@ -90,7 +100,7 @@ class ShouldPackTest {
     @Test
     fun `providers with room to spare never trip the limit clause`() {
         // Their ceilings are in gigabytes, so only the general threshold can ever decide for them.
-        for (id in listOf("elevenlabs", "deepgram", "assemblyai")) {
+        for (id in listOf("elevenlabs", "deepgram", "assemblyai", "ovhcloud")) {
             val limit = ProviderRegistry.maxUploadBytes(id)
             assertTrue(limit > mib(1024), "$id should have a documented ceiling far above a dictation")
             assertFalse(pack(mib(10), limit), "$id packed a 10 MiB recording it had no trouble with")
@@ -106,6 +116,14 @@ class ShouldPackTest {
         assertTrue(siliconflow == mib(50), "expected a documented 50 MiB ceiling, got $siliconflow")
         assertFalse(pack(mib(10), siliconflow))
         assertTrue(pack(mib(20), siliconflow))
+    }
+
+    @Test
+    fun `scaleway carries the ceiling its beta endpoint enforces`() {
+        // #423: documented as 25 MB and measured as 25 MiB. Without it the file-import path would send a
+        // shared recording whole, the way #321 found OpenRouter doing, and let the server refuse it.
+        val scaleway = ProviderRegistry.maxUploadBytes("scaleway")
+        assertTrue(scaleway == mib(25), "expected a documented 25 MiB ceiling, got $scaleway")
     }
 
     @Test

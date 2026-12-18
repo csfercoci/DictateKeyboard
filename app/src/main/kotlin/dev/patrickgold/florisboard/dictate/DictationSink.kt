@@ -12,6 +12,7 @@ package dev.patrickgold.florisboard.dictate
 
 import android.content.Context
 import dev.patrickgold.florisboard.editorInstance
+import dev.patrickgold.florisboard.ime.keyboard.KeyboardManager
 import dev.patrickgold.florisboard.ime.text.key.KeyCode
 import dev.patrickgold.florisboard.ime.text.key.KeyType
 import dev.patrickgold.florisboard.ime.text.keyboard.TextKeyData
@@ -37,11 +38,44 @@ interface DictationSink {
     /** The currently selected text, or empty when nothing is selected. */
     fun selectedText(): String
 
-    /** The full text of the focused field (used by the "rework the whole field" path). */
+    /**
+     * The full text of the focused field. For the keyboard in an app's field this is only the window
+     * around the cursor that the editor keeps, so it says whether there is text, never what all of it is
+     * (issue #473) — that is [selectWholeField].
+     */
     fun fullText(): String
 
     /** Selects the whole field so a subsequent [commitText] replaces its content. */
     fun selectAll()
+
+    /**
+     * Selects the whole field and returns all of its text: what a prompt with nothing selected rewords,
+     * and what the result then replaces. Null when the field is empty or cannot be read in full — a part
+     * of the field taken for the whole of it would have the rest deleted by the commit (issue #473).
+     *
+     * The default suits sinks whose [fullText] is the whole field: the overlay, which refuses a field it
+     * cannot prove (issue #314), and the keyboard's own fields, held whole in memory.
+     */
+    suspend fun selectWholeField(): String? {
+        val whole = fullText().takeIf { it.isNotBlank() } ?: return null
+        selectAll()
+        return whole
+    }
+
+    /**
+     * Up to [length] characters in front of the cursor (in front of the selection, when there is one),
+     * or null when the field cannot be read. Empty means the cursor sits at the start of the field —
+     * the two are kept apart because only the second is a fact. Used to space a dictation against the
+     * text it lands next to ([TranscriptJoin.separatorBefore]).
+     */
+    fun textBeforeCursor(length: Int): String?
+
+    /**
+     * Up to [length] characters behind the cursor (behind the selection, when there is one), or null when
+     * the field cannot be read; empty at the end of the field. What a dictation into the middle of a
+     * sentence ends against: whether its full stop goes, and whether a space must follow it (#476).
+     */
+    fun textAfterCursor(length: Int): String?
 
     /**
      * Presses Enter / triggers the editor action (auto-enter, roadmap 10.1). Returns whether the field
@@ -72,8 +106,22 @@ interface DictationSink {
      */
     fun commitDictationFinal(finalText: String, prevText: String): Boolean
 
-    /** Remove the [prevText] preview entirely (a realtime recording was cancelled / fell back to batch). */
+    /**
+     * Remove the [prevText] preview entirely (a realtime recording was cancelled / fell back to batch) —
+     * unless the field no longer [holds][holdsPreview] it: text the user has edited is theirs (issue #421).
+     */
     fun clearDictationPreview(prevText: String)
+
+    /**
+     * Whether the field still ends, at the cursor, with [prevText] — the live preview as it was last
+     * written. False once the user has edited it, moved the cursor away or cleared the field (issue #421):
+     * every preview write is a diff against [prevText], and against a field that no longer holds it the
+     * diff deletes the user's own words and types back the ones they removed.
+     *
+     * True when the field cannot be read, which is what every write assumed before. Paths that keep no
+     * preview text of their own in a field answer true.
+     */
+    fun holdsPreview(prevText: String): Boolean = true
 }
 
 /**
@@ -84,18 +132,61 @@ interface DictationSink {
 class ImeDictationSink(context: Context) : DictationSink {
     private val appContext = context.applicationContext
     private val editorInstance by appContext.editorInstance()
+    private val keyboardManager by appContext.keyboardManager()
+
+    /**
+     * The keyboard's own field that has the keys (issue #424) — the translate bar or a search. The
+     * keyboard writes where it types: while such a field is open, dictation, a live preview and a prompt
+     * go into it, exactly as the keys do, and the app's field is left alone.
+     */
+    private fun field(): KeyboardManager.InternalField? = keyboardManager.activeInternalField()
 
     override fun commitText(text: String, verify: Boolean): Boolean {
+        field()?.let { field ->
+            keyboardManager.fieldText(field)?.let { keyboardManager.setFieldText(field, it.insert(text)) }
+            keyboardManager.reevaluateInputShiftState()
+            return true
+        }
         editorInstance.commitText(text)
         return true // the keyboard writes through its own InputConnection; this never silently no-ops
     }
 
-    override fun selectedText(): String = editorInstance.activeContent.selectedText
+    override fun selectedText(): String =
+        field()?.let { keyboardManager.fieldText(it)?.selectedText.orEmpty() } ?: editorInstance.activeContent.selectedText
 
-    override fun fullText(): String = editorInstance.activeContent.text
+    override fun fullText(): String =
+        field()?.let { keyboardManager.fieldText(it)?.text.orEmpty() } ?: editorInstance.activeContent.text
 
     override fun selectAll() {
+        field()?.let { field ->
+            keyboardManager.fieldText(field)?.let { keyboardManager.setFieldText(field, it.selectAll()) }
+            return
+        }
         editorInstance.performClipboardSelectAll()
+    }
+
+    /**
+     * An app's field is read back from the app once it has selected everything; see
+     * [dev.patrickgold.florisboard.ime.editor.EditorInstance.selectAllAndRead].
+     */
+    override suspend fun selectWholeField(): String? =
+        if (field() != null) super.selectWholeField() else editorInstance.selectAllAndRead()
+
+    override fun textBeforeCursor(length: Int): String? {
+        field()?.let { field ->
+            val current = keyboardManager.fieldText(field) ?: return null
+            return current.text.substring(0, current.cursor.coerceIn(0, current.text.length)).takeLast(length)
+        }
+        return editorInstance.activeContent.textBeforeSelection.takeLast(length)
+    }
+
+    override fun textAfterCursor(length: Int): String? {
+        field()?.let { field ->
+            val current = keyboardManager.fieldText(field) ?: return null
+            val end = current.selection?.last ?: current.cursor
+            return current.text.substring(end.coerceIn(0, current.text.length)).take(length)
+        }
+        return editorInstance.activeContent.textAfterSelection.take(length)
     }
 
     override fun performEnter(): Boolean {
@@ -109,6 +200,12 @@ class ImeDictationSink(context: Context) : DictationSink {
 
     override fun deleteLastText(text: String): Boolean {
         if (text.isEmpty()) return false
+        field()?.let { field ->
+            val current = keyboardManager.fieldText(field) ?: return false
+            if (!current.text.substring(0, current.cursor).endsWith(text)) return false
+            keyboardManager.setFieldText(field, current.replaceBeforeCursor(text.length, ""))
+            return true
+        }
         // Only undo when the characters right before the cursor are exactly what we inserted.
         if (!editorInstance.activeContent.textBeforeSelection.endsWith(text)) return false
         val keyboardManager by appContext.keyboardManager()
@@ -117,21 +214,87 @@ class ImeDictationSink(context: Context) : DictationSink {
         return true
     }
 
-    override fun setDictationPreview(newText: String, prevText: String) = applyDictationDiff(prevText, newText)
+    override fun setDictationPreview(newText: String, prevText: String) {
+        val surface = previewSurface(prevText)
+        if (surface is PreviewSurface.Field) {
+            applyFieldDiff(surface.field, prevText, newText)
+        } else {
+            applyDictationDiff(if (surface == PreviewSurface.AppFresh) "" else prevText, newText)
+        }
+    }
 
     override fun commitDictationFinal(finalText: String, prevText: String): Boolean {
+        val surface = previewSurface(prevText)
+        activePreview = null
+        if (surface is PreviewSurface.Field) {
+            applyFieldDiff(surface.field, prevText, finalText)
+            return true
+        }
         // Atomic swap of the streamed preview for the finished/reworded text (keeps the common prefix,
         // replaces only the divergent tail in one batch → no character-by-character flicker).
-        if (prevText == finalText) return true
-        val cp = prevText.commonPrefixWith(finalText).length
-        editorInstance.replaceTextBeforeCursor(prevText.length - cp, finalText.substring(cp))
+        val shown = if (surface == PreviewSurface.AppFresh) "" else prevText
+        if (shown == finalText) return true
+        val cp = shown.commonPrefixWith(finalText).length
+        editorInstance.replaceTextBeforeCursor(shown.length - cp, finalText.substring(cp))
         return true
     }
 
     override fun clearDictationPreview(prevText: String) {
-        // Atomic delete of the whole streamed preview in one batch. Doing this per-character (backspaces)
-        // ANRs and can kill the keyboard when a long dictation is cancelled mid-recording.
-        if (prevText.isNotEmpty()) editorInstance.replaceTextBeforeCursor(prevText.length, "")
+        val surface = previewSurface(prevText)
+        activePreview = null
+        if (prevText.isEmpty()) return
+        when (surface) {
+            is PreviewSurface.Field -> applyFieldDiff(surface.field, prevText, "")
+            // Atomic delete of the whole streamed preview in one batch. Doing this per-character (backspaces)
+            // ANRs and can kill the keyboard when a long dictation is cancelled mid-recording.
+            PreviewSurface.App -> if (appHolds(prevText)) editorInstance.replaceTextBeforeCursor(prevText.length, "")
+            PreviewSurface.AppFresh -> Unit
+        }
+    }
+
+    override fun holdsPreview(prevText: String): Boolean {
+        if (prevText.isEmpty()) return true
+        return when (val surface = activePreview ?: field()?.let { PreviewSurface.Field(it) } ?: PreviewSurface.App) {
+            // A field that has closed under its preview is not an edit: the preview carries on in the app
+            // as if it had just started there (see [previewSurface]).
+            is PreviewSurface.Field -> keyboardManager.fieldText(surface.field)
+                ?.let { it.text.substring(0, it.cursor).endsWith(prevText) } ?: true
+            PreviewSurface.App -> appHolds(prevText)
+            PreviewSurface.AppFresh -> true
+        }
+    }
+
+    /**
+     * The app's field read back from the editor: the whole preview has to be there, character for
+     * character. A field that cannot be read is taken to hold it, as before.
+     */
+    private fun appHolds(prevText: String): Boolean =
+        editorInstance.textBeforeCursorFromEditor(prevText.length)?.endsWith(prevText) ?: true
+
+    /**
+     * Where the running live preview is being shown. Decided when it starts and kept until it ends, so a
+     * field opened or closed mid-dictation never has the preview's diff applied to text it was not
+     * written into: that would delete the user's own words. A preview whose field closed under it carries
+     * on in the app as if it had just started there ([PreviewSurface.AppFresh]).
+     */
+    private fun previewSurface(prevText: String): PreviewSurface {
+        val current = activePreview
+        val surface = when {
+            prevText.isEmpty() || current == null -> field()?.let { PreviewSurface.Field(it) } ?: PreviewSurface.App
+            current is PreviewSurface.Field && keyboardManager.fieldText(current.field) == null -> PreviewSurface.AppFresh
+            else -> current
+        }
+        activePreview = if (surface == PreviewSurface.AppFresh) PreviewSurface.App else surface
+        return surface
+    }
+
+    /** The preview's diff applied to the tail of a field's text in front of its cursor. */
+    private fun applyFieldDiff(field: KeyboardManager.InternalField, old: String, new: String) {
+        val current = keyboardManager.fieldText(field) ?: return
+        val shown = if (current.text.substring(0, current.cursor).endsWith(old)) old else ""
+        if (shown == new) return
+        val cp = shown.commonPrefixWith(new).length
+        keyboardManager.setFieldText(field, current.replaceBeforeCursor(shown.length - cp, new.substring(cp)))
     }
 
     /**
@@ -154,7 +317,17 @@ class ImeDictationSink(context: Context) : DictationSink {
         }
     }
 
+    private sealed interface PreviewSurface {
+        data object App : PreviewSurface
+        /** The preview's field closed under it: the app has none of it yet. */
+        data object AppFresh : PreviewSurface
+        data class Field(val field: KeyboardManager.InternalField) : PreviewSurface
+    }
+
     private companion object {
+        /** The live preview's surface; a sink is created per call, so it lives here (see [previewSurface]). */
+        @Volatile private var activePreview: PreviewSurface? = null
+
         /** Synthetic Enter key dispatched for auto-enter; reuses the keyboard's full enter logic. */
         private val EnterKeyData =
             TextKeyData(type = KeyType.ENTER_EDITING, code = KeyCode.ENTER, label = "enter")

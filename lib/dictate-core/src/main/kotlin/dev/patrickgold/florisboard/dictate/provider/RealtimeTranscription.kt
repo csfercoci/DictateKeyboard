@@ -13,7 +13,7 @@ package dev.patrickgold.florisboard.dictate.provider
 /**
  * The on-the-wire realtime protocol of a provider (issue #128). Selects which [RealtimeSession]
  * implementation drives the WebSocket. Two families: raw-binary-PCM after a config handshake
- * ([SONIOX]/[DEEPGRAM]/[ASSEMBLYAI]) and JSON events carrying base64 audio ([OPENAI]/[ELEVENLABS]/
+ * ([SONIOX]/[DEEPGRAM]/[ASSEMBLYAI]/[XAI]) and JSON events carrying base64 audio ([OPENAI]/[ELEVENLABS]/
  * [GEMINI]/[MISTRAL_VOXTRAL]). All use 16 kHz mono PCM16 except OpenAI (24 kHz — resampled on the fly).
  */
 enum class RealtimeApi {
@@ -24,6 +24,7 @@ enum class RealtimeApi {
     ELEVENLABS,
     GEMINI,
     MISTRAL_VOXTRAL,
+    XAI,
 }
 
 /**
@@ -31,7 +32,7 @@ enum class RealtimeApi {
  * [TranscriptionProvider]. Instead of uploading a finished file and awaiting one result, the caller opens
  * a session, pushes microphone PCM as it is captured, and receives interim + final transcript pieces over
  * a WebSocket. Every supporting provider (OpenAI realtime, Soniox, Deepgram, AssemblyAI, ElevenLabs,
- * Gemini Live, Mistral Voxtral) reduces to this same shape; only the wire framing differs per provider.
+ * Gemini Live, Mistral Voxtral, xAI) reduces to this same shape; only the wire framing differs per provider.
  *
  * A provider client may implement this alongside [TranscriptionProvider]/[LlmProvider]; the dictation
  * engine uses the streaming path only when the user has real-time mode on AND the selected provider
@@ -69,14 +70,38 @@ interface RealtimeSession {
 
     /** Abort the session immediately without awaiting a final result (e.g. the user cancelled). */
     fun cancel()
+
+    /**
+     * Bytes this session has accepted from [sendAudio] and [finish] that have not yet left the phone
+     * (#447): what waits for the handshake, plus the socket's own queue. On an uplink slower than the
+     * stream this is the backlog the provider has not heard yet, so a stop has to wait for it rather
+     * than for a fixed clock. 0 when nothing waits, or when the session cannot tell.
+     */
+    fun pendingUploadBytes(): Long = 0L
+
+    /**
+     * Whether this session closes itself once the provider has answered [finish], and whether that
+     * answer comes only after all the audio sent before it (#447). Then a stop can wait for the answer
+     * instead of guessing the end from a pause in the text. False where the protocol has no such
+     * answer, or where nobody has measured that it has one.
+     */
+    val endsWithAnswer: Boolean get() = false
+
+    /**
+     * Whether that answer comes even when the dictation ends in a pause, with nothing said since the
+     * provider's last transcript (#447). Only then is it worth waiting for on a link that kept up: a
+     * session that answers the end of speech, not the end of the stream, has nothing left to answer.
+     */
+    val answersAfterPause: Boolean get() = endsWithAnswer
 }
 
 /**
  * Callbacks from a [RealtimeSession]. Invoked on background threads (WebSocket/OkHttp dispatcher); the
  * consumer is responsible for thread-hopping to the UI. [onPartial] carries provisional text that may
  * still change; [onFinalSegment] carries a stabilized chunk that should be appended to the running
- * transcript; [onError] means the stream failed (the engine falls back to batch); [onClosed] fires once
- * when the session ends (after the last final segment, or after an error/cancel).
+ * transcript; [onTranscriptReplaced] carries the whole settled transcript instead, for a provider whose
+ * finals are cumulative; [onError] means the stream failed (the engine falls back to batch); [onClosed]
+ * fires once when the session ends (after the last final segment, or after an error/cancel).
  */
 interface RealtimeCallbacks {
     /** Provisional transcript for the current, not-yet-finalized segment. Replaces the previous partial. */
@@ -84,6 +109,13 @@ interface RealtimeCallbacks {
 
     /** A finalized transcript chunk. Append to the accumulated transcript (interim for it is now settled). */
     fun onFinalSegment(text: String)
+
+    /**
+     * Everything the provider has settled so far, replacing whatever earlier finals carried. A later turn
+     * may have rewritten or deleted earlier words, so this cannot be turned into an append. Empty means
+     * the provider deleted it all. Gemini Live in SMART mode answers this way since 2026-11-17 (#488).
+     */
+    fun onTranscriptReplaced(text: String)
 
     /** The stream failed (connection/auth/protocol). The engine should fall back to batch transcription. */
     fun onError(t: Throwable)

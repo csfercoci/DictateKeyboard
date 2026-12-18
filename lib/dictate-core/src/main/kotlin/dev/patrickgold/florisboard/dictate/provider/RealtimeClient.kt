@@ -10,7 +10,6 @@
 
 package dev.patrickgold.florisboard.dictate.provider
 
-import android.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -18,6 +17,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,11 +29,16 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
+import java.net.InetAddress
+import java.net.Socket
+import java.net.URLEncoder
+import java.util.Base64
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 /**
- * Opens real-time transcription sessions (issue #128). Implements all seven [RealtimeApi] wire formats:
- * OpenAI and ElevenLabs/Gemini send audio as base64 in JSON; Deepgram/Soniox/AssemblyAI/Mistral stream
+ * Opens real-time transcription sessions (issue #128). Implements all eight [RealtimeApi] wire formats:
+ * OpenAI and ElevenLabs/Gemini send audio as base64 in JSON; Deepgram/Soniox/AssemblyAI/Mistral/xAI stream
  * raw binary PCM. Mistral is experimental (its raw protocol is SDK-only/unverified). On any error the
  * caller falls back to batch transcription.
  *
@@ -42,8 +47,21 @@ import java.util.concurrent.TimeUnit
  */
 object RealtimeClient {
 
+    /**
+     * The send buffer every realtime socket asks for (#447); Linux doubles it, so 64 KiB are in flight.
+     *
+     * Left to itself, Android grows a socket's send buffer up to megabytes, and on an uplink slower than
+     * the stream the backlog disappears into it: on the #447 bench OkHttp's queue read 0 while seconds of
+     * speech had not left the phone, and a stop cannot tell a slow stream from a finished one. With the
+     * buffer this small the backlog stays in OkHttp's queue, where [RealtimeSession.pendingUploadBytes] can
+     * see it, and what can be on its way at once is bounded. 64 KiB still carry more than 1 Mbit/s at a
+     * 500 ms round trip, and the fastest stream here (OpenAI, base64 at 24 kHz) needs about 520 kbit/s.
+     */
+    internal const val SEND_BUFFER_BYTES = 32 * 1024
+
     private val wsClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .socketFactory(SendBufferSocketFactory(SEND_BUFFER_BYTES))
             .connectTimeout(8, TimeUnit.SECONDS)   // fail a dead route fast instead of stalling the session
             // Race IPv6/IPv4 with OkHttp 5 Happy Eyeballs instead of forcing either address family.
             .fastFallback(true)
@@ -66,13 +84,24 @@ object RealtimeClient {
      * is fed PCM at [sampleRateFor] and finished/cancelled by the caller.
      */
     /**
-     * [baseUrl] redirects the OpenAI-shaped session at a server of the user's own (#249) — several
-     * self-hosted transcription servers expose exactly this protocol under `/v1/realtime`. Null, and every
-     * session goes to its vendor's fixed address as before.
+     * [baseUrl] is the address this session should use instead of its vendor's fixed one. Two things ask
+     * for that, and they hand over different shapes: a server of the user's own passes the HTTP base URL
+     * its batch requests already use and the OpenAI-shaped session derives `/realtime` from it (#249),
+     * while a provider that runs one streaming host per data-residency region passes that host's
+     * WebSocket address outright (Soniox, #403) — it is a sibling of the REST host, not a path under it,
+     * so there is nothing to derive. Null, and every session goes where it always went.
      *
-     * [expectedLanguages] is read only by the three providers whose language field is a list (OpenAI's
-     * gpt-transcribe generation, Soniox, Gemini), and only when no language is pinned: it turns
-     * auto-detect into detection among the languages the user dictates in (issue #99).
+     * [expectedLanguages] is read only by the providers whose language field is a list (OpenAI's
+     * gpt-transcribe generation, Soniox, Gemini, AssemblyAI's Pro model), and only when no language is
+     * pinned: it turns auto-detect into detection among the languages the user dictates in (issue #99).
+     *
+     * [vocabulary] is the user's custom words (issue #466), which every socket here takes as a list of
+     * terms in its setup, and none as prose; each keeps what its field allows ([VocabularyField]). A
+     * session is set up once, so the list is the one the dictation started with.
+     *
+     * [proxy], [trustUserCerts] and [clientCertAlias] are the same network settings the batch client gets,
+     * so the socket leaves through the user's proxy, accepts their own CA and shows their client certificate
+     * (#498) like every other request does.
      */
     fun open(
         api: RealtimeApi,
@@ -82,21 +111,87 @@ object RealtimeClient {
         callbacks: RealtimeCallbacks,
         baseUrl: String? = null,
         expectedLanguages: List<String> = emptyList(),
+        vocabulary: List<String> = emptyList(),
+        proxy: ProxyConfig? = null,
+        trustUserCerts: Boolean = false,
+        clientCertAlias: String = "",
+    ): RealtimeSession = openWith(
+        clientFor(proxy, trustUserCerts, clientCertAlias), api, apiKey, model, language, callbacks, baseUrl, expectedLanguages,
+        vocabulary,
+    )
+
+    /**
+     * The shared socket client, or a sibling of it for a proxy, a user CA or a client certificate.
+     * `newBuilder()` keeps the connection pool and dispatcher, so the sibling costs no more than the settings
+     * it adds.
+     */
+    internal fun clientFor(proxy: ProxyConfig?, trustUserCerts: Boolean, clientCertAlias: String = ""): OkHttpClient =
+        if (proxy == null && !trustUserCerts && clientCertAlias.isBlank()) {
+            wsClient
+        } else {
+            wsClient.newBuilder().applyNetworkSettings(proxy, trustUserCerts, clientCertAlias).build()
+        }
+
+    private fun openWith(
+        wsClient: OkHttpClient,
+        api: RealtimeApi,
+        apiKey: String,
+        model: String,
+        language: String?,
+        callbacks: RealtimeCallbacks,
+        baseUrl: String?,
+        expectedLanguages: List<String>,
+        vocabulary: List<String>,
     ): RealtimeSession = when (api) {
         RealtimeApi.OPENAI ->
-            OpenAiRealtimeSession(wsClient, apiKey, model, language, callbacks, baseUrl, expectedLanguages)
+            OpenAiRealtimeSession(wsClient, apiKey, model, language, callbacks, baseUrl, expectedLanguages, vocabulary)
                 .also { it.connect() }
-        RealtimeApi.DEEPGRAM -> DeepgramRealtimeSession(wsClient, apiKey, model, language, callbacks).also { it.connect() }
+        RealtimeApi.DEEPGRAM ->
+            DeepgramRealtimeSession(wsClient, apiKey, model, language, callbacks, vocabulary).also { it.connect() }
         RealtimeApi.SONIOX ->
-            SonioxRealtimeSession(wsClient, apiKey, model, language, callbacks, expectedLanguages)
+            SonioxRealtimeSession(wsClient, apiKey, model, language, callbacks, baseUrl, expectedLanguages, vocabulary)
                 .also { it.connect() }
-        RealtimeApi.ASSEMBLYAI -> AssemblyAiRealtimeSession(wsClient, apiKey, model, language, callbacks).also { it.connect() }
-        RealtimeApi.ELEVENLABS -> ElevenLabsRealtimeSession(wsClient, apiKey, model, language, callbacks).also { it.connect() }
+        RealtimeApi.ASSEMBLYAI ->
+            AssemblyAiRealtimeSession(wsClient, apiKey, model, language, callbacks, expectedLanguages, vocabulary)
+                .also { it.connect() }
+        RealtimeApi.ELEVENLABS ->
+            ElevenLabsRealtimeSession(wsClient, apiKey, model, language, callbacks, vocabulary).also { it.connect() }
         RealtimeApi.GEMINI ->
-            GeminiRealtimeSession(wsClient, apiKey, model, language, callbacks, expectedLanguages)
+            GeminiRealtimeSession(wsClient, apiKey, model, language, callbacks, baseUrl, expectedLanguages, vocabulary)
                 .also { it.connect() }
+        // Off in the preset (#128) and its protocol unconfirmed, so it gets no words: Voxtral's documented
+        // `context_bias` belongs to a session message this one does not send.
         RealtimeApi.MISTRAL_VOXTRAL -> MistralRealtimeSession(wsClient, apiKey, model, language, callbacks).also { it.connect() }
+        RealtimeApi.XAI -> XaiRealtimeSession(wsClient, apiKey, model, language, callbacks, vocabulary).also { it.connect() }
     }
+}
+
+/**
+ * Sockets with a fixed send buffer, for [RealtimeClient.SEND_BUFFER_BYTES]. OkHttp asks for an unconnected
+ * socket and connects it itself, so the buffer is set before the first byte; the other overloads are here
+ * because the contract has them. A platform that refuses the size keeps its own, and the stream works as
+ * before, only without a visible backlog.
+ *
+ * A SOCKS proxy is the one route that bypasses this: OkHttp builds that socket itself.
+ */
+internal class SendBufferSocketFactory(
+    private val sendBufferBytes: Int,
+    private val delegate: SocketFactory = SocketFactory.getDefault(),
+) : SocketFactory() {
+
+    private fun Socket.limited(): Socket = apply { runCatching { sendBufferSize = sendBufferBytes } }
+
+    override fun createSocket(): Socket = delegate.createSocket().limited()
+
+    override fun createSocket(host: String?, port: Int): Socket = delegate.createSocket(host, port).limited()
+
+    override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+        delegate.createSocket(host, port, localHost, localPort).limited()
+
+    override fun createSocket(host: InetAddress?, port: Int): Socket = delegate.createSocket(host, port).limited()
+
+    override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+        delegate.createSocket(address, port, localAddress, localPort).limited()
 }
 
 /**
@@ -114,9 +209,13 @@ private class OpenAiRealtimeSession(
     private val callbacks: RealtimeCallbacks,
     private val baseUrl: String? = null,
     expectedLanguages: List<String> = emptyList(),
+    vocabulary: List<String> = emptyList(),
 ) : RealtimeSession {
 
     private val languageHints = languageHintsOf(language, expectedLanguages)
+
+    // The gpt-transcribe generation takes `keywords`; gpt-realtime-whisper takes neither it nor a prompt.
+    private val keywords = if (usesLanguagesField(model)) VocabularyField.OPENAI.fit(vocabulary) else emptyList()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var ws: WebSocket? = null
@@ -223,6 +322,9 @@ private class OpenAiRealtimeSession(
                         } else if (!language.isNullOrBlank() && language != "detect") {
                             put("language", language)
                         }
+                        if (keywords.isNotEmpty()) {
+                            put("keywords", buildJsonArray { keywords.forEach { add(JsonPrimitive(it)) } })
+                        }
                     })
                     // No server-side turn detection: Dictate decides when a dictation ends and commits the
                     // buffer itself, so letting the server also cut turns would segment the same audio a
@@ -240,7 +342,7 @@ private class OpenAiRealtimeSession(
     }
 
     private fun sendAudioFrame(socket: WebSocket, pcm16: ByteArray, len: Int) {
-        val b64 = Base64.encodeToString(pcm16, 0, len, Base64.NO_WRAP)
+        val b64 = base64Of(pcm16, len)
         val msg = buildJsonObject {
             put("type", "input_audio_buffer.append")
             put("audio", b64)
@@ -259,6 +361,11 @@ private class OpenAiRealtimeSession(
             ws?.let { sendCommit(it) }
         }
     }
+
+    override fun pendingUploadBytes(): Long = audioGate.pendingBytes() + (ws?.queueSize() ?: 0L)
+
+    // With turn detection off there is one item, and its `completed` answers the commit behind the audio.
+    override val endsWithAnswer: Boolean get() = true
 
     override fun cancel() {
         audioGate.close()
@@ -286,11 +393,24 @@ private class OpenAiRealtimeSession(
 }
 
 /**
- * Soniox streaming transcription over `wss://stt-rt.soniox.com/transcribe-websocket`. The API key and
- * config go in the first JSON message (no auth header); 16 kHz mono PCM16 is streamed as raw binary
- * frames. Each `tokens[]` message carries `is_final` tokens (permanent) plus a replaceable tail; the full
- * text (permanent + tail) is emitted as the partial, and the permanent text as the final on flush. An
- * empty frame flushes; the server replies `finished:true` and closes.
+ * Soniox streaming transcription over `wss://stt-rt.soniox.com/transcribe-websocket`. The API key goes in
+ * the `Authorization: Bearer` header of the upgrade request, the config in the first JSON message; 16 kHz
+ * mono PCM16 is streamed as raw binary frames. Each `tokens[]` message carries `is_final` tokens
+ * (permanent) plus a replaceable tail; the full text (permanent + tail) is emitted as the partial, and the
+ * permanent text as the final on flush. An empty frame flushes; the server replies `finished:true` and
+ * closes.
+ *
+ * The key used to travel as `api_key` in the config message. Soniox refuses that from 2027-01-15 (#475;
+ * docs.soniox.com/authentication/migrate-websocket-authentication, read 2026-11-11). Asked of the endpoint
+ * the same day: the header alone transcribes exactly as the config key did; a key in both places must be
+ * the same one, or the stream is refused with 400.
+ *
+ * A refusal arrives as a frame, not as a failed handshake: the upgrade succeeds, the server answers the
+ * config with `{"error_code":401,"error_type":"unauthenticated","error_message":…}` and closes normally
+ * (1000). Unread, that looked like a dictation that simply said nothing.
+ *
+ * [wsUrl] is the streaming host of the account's data-residency region (#403), taken as given: Soniox
+ * publishes it per region alongside the REST one, and a key is only a credential inside its own region.
  */
 private class SonioxRealtimeSession(
     private val client: OkHttpClient,
@@ -298,10 +418,13 @@ private class SonioxRealtimeSession(
     private val model: String,
     private val language: String?,
     private val callbacks: RealtimeCallbacks,
+    private val wsUrl: String? = null,
     expectedLanguages: List<String> = emptyList(),
+    vocabulary: List<String> = emptyList(),
 ) : RealtimeSession {
 
     private val languageHints = languageHintsOf(language, expectedLanguages)
+    private val terms = VocabularyField.SONIOX.fit(vocabulary)
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var ws: WebSocket? = null
@@ -312,7 +435,11 @@ private class SonioxRealtimeSession(
     private companion object { const val URL = "wss://stt-rt.soniox.com/transcribe-websocket" }
 
     fun connect() {
-        ws = client.newWebSocket(Request.Builder().url(URL).build(), listener)
+        val url = wsUrl?.takeIf { it.isNotBlank() } ?: URL
+        ws = client.newWebSocket(
+            Request.Builder().url(url).header("Authorization", "Bearer $apiKey").build(),
+            listener,
+        )
     }
 
     private val listener = object : WebSocketListener() {
@@ -328,6 +455,13 @@ private class SonioxRealtimeSession(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+            // An error ends the stream, and whatever it had transcribed is not the whole dictation:
+            // failing makes the controller transcribe the recording instead.
+            obj["error_code"]?.let { code ->
+                val message = obj["error_message"]?.jsonPrimitive?.contentOrNull ?: ""
+                emitError(RuntimeException("Soniox realtime error ${code.jsonPrimitive.content}: $message"))
+                return
+            }
             obj["tokens"]?.jsonArray?.let { tokens ->
                 val tail = StringBuilder()
                 for (tk in tokens) {
@@ -348,7 +482,6 @@ private class SonioxRealtimeSession(
     }
 
     private fun config(): String = buildJsonObject {
-        put("api_key", apiKey)
         put("model", model)
         put("audio_format", "pcm_s16le")
         put("sample_rate", 16_000)
@@ -356,6 +489,10 @@ private class SonioxRealtimeSession(
         // Soniox hints a list, so auto-detect can still name the languages the user dictates in (#99).
         if (languageHints.isNotEmpty()) {
             put("language_hints", buildJsonArray { languageHints.forEach { add(it) } })
+        }
+        // The custom words (#466) in the documented object; the file endpoint still takes a plain string.
+        if (terms.isNotEmpty()) {
+            putJsonObject("context") { put("terms", buildJsonArray { terms.forEach { add(it) } }) }
         }
     }.toString()
 
@@ -370,6 +507,10 @@ private class SonioxRealtimeSession(
             runCatching { ws?.send("") }   // empty frame → flush + finished
         }
     }
+
+    override fun pendingUploadBytes(): Long = audioGate.pendingBytes() + (ws?.queueSize() ?: 0L)
+
+    override val endsWithAnswer: Boolean get() = true
 
     override fun cancel() {
         audioGate.close()
@@ -398,30 +539,91 @@ private class SonioxRealtimeSession(
 }
 
 /**
- * AssemblyAI Universal Streaming over `wss://streaming.assemblyai.com/v3/ws` (config in query params, raw
- * key in the `Authorization` header — no "Bearer"). Streams 16 kHz mono PCM16 as raw binary frames. `Turn`
- * messages carry the current turn text in `transcript`; `end_of_turn` finalizes it. `format_turns` is off
- * (our rewording stage formats), so each turn produces one clean final. `finish()` sends `Terminate`.
+ * AssemblyAI streaming over `wss://streaming.assemblyai.com/v3/ws` (config in query params, raw key in the
+ * `Authorization` header — no "Bearer"). Streams 16 kHz mono PCM16 as raw binary frames. `Turn` messages
+ * carry the whole turn so far in `transcript`; `end_of_turn` finalizes it. `finish()` sends `Terminate`,
+ * which settles the turn in progress before `Termination` (measured 2026-10-20: the final lands ~0.15 s
+ * after it, so no `ForceEndpoint` is needed).
+ *
+ * The model is always named. Until it was, the server picked — English-only Universal-Streaming when this
+ * was written, Universal-3.6 Pro since AssemblyAI moved its default — and the realtime field in the
+ * provider dialog changed nothing at all.
  */
-private class AssemblyAiRealtimeSession(
+internal class AssemblyAiRealtimeSession(
     private val client: OkHttpClient,
     private val apiKey: String,
-    private val model: String,
-    private val language: String?,
+    model: String,
+    language: String?,
     private val callbacks: RealtimeCallbacks,
+    expectedLanguages: List<String> = emptyList(),
+    vocabulary: List<String> = emptyList(),
+    /** The socket address without its query — AssemblyAI's own, except in tests. */
+    private val endpoint: String = URL,
 ) : RealtimeSession {
+
+    // Included in the price on the Pro and multilingual models, $0.04 an hour on Universal-Streaming English.
+    private val keyterms = VocabularyField.ASSEMBLYAI_STREAMING.fit(vocabulary)
+
+    // Blank, or the id this preset used to show: neither is a value the server accepts (it refuses the
+    // session with error 3006), and both meant "the provider's default".
+    private val speechModel = model.trim().takeUnless { it.isEmpty() || it == LEGACY_MODEL_ID }
+        ?: ProviderRegistry.ASSEMBLYAI.defaultRealtimeModel.orEmpty()
+
+    private val languageCodes = if (speechModel in MULTILINGUAL_PRO_MODELS) {
+        universalProLanguageCodes(language, expectedLanguages)
+    } else {
+        emptyList()
+    }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var ws: WebSocket? = null
     @Volatile private var done = false
 
-    private companion object {
-        const val URL = "wss://streaming.assemblyai.com/v3/ws?sample_rate=16000&encoding=pcm_s16le"
+    internal companion object {
+        const val URL = "wss://streaming.assemblyai.com/v3/ws"
+
+        /** What this preset listed before it named a model; never a valid `speech_model`. */
+        const val LEGACY_MODEL_ID = "universal-streaming"
+
+        /** The models that take `language_codes` with exactly [PRO_LANGUAGE_CODES]. */
+        val MULTILINGUAL_PRO_MODELS = setOf("universal-3-6-pro", "assemblyai-stt-3-7-realtime")
+
+        /**
+         * Universal-3.6 Pro's languages, as the endpoint lists them when it refuses an unknown one
+         * (2026-10-20). Its docs say 32; the list is 32 plus `multi`, which means nothing to us. The
+         * Dictation endpoint, which runs on the same model, refuses with the same 32 (2026-11-11, #478).
+         */
+        val PRO_LANGUAGE_CODES = setOf(
+            "en", "es", "de", "fr", "it", "pt", "tr", "nl", "sv", "no", "da", "fi", "hi", "vi", "ar", "he",
+            "ja", "ur", "zh", "ru", "ko", "ca", "gl", "ro", "et", "fa", "yue", "af", "mr", "zu", "xh", "nn",
+        )
+
+        /**
+         * The older Universal-Streaming models return lower case without punctuation unless asked; the Pro
+         * models always format and refuse the switch. Measured: one formatted final per turn, not two.
+         */
+        val FORMAT_TURNS_MODELS = setOf("universal-streaming-english", "universal-streaming-multilingual")
+    }
+
+    /** The socket URL with the session's configuration in its query. */
+    internal fun url(): String = buildString {
+        append(endpoint).append("?sample_rate=16000&encoding=pcm_s16le")
+        if (speechModel.isNotEmpty()) append("&speech_model=").append(URLEncoder.encode(speechModel, "UTF-8"))
+        // A JSON array: "fr,de" would be read as one code and refused.
+        if (languageCodes.isNotEmpty()) {
+            val list = buildJsonArray { languageCodes.forEach { add(it) } }.toString()
+            append("&language_codes=").append(URLEncoder.encode(list, "UTF-8"))
+        }
+        // A JSON array as well, for the same reason (#466).
+        if (keyterms.isNotEmpty()) {
+            val list = buildJsonArray { keyterms.forEach { add(it) } }.toString()
+            append("&keyterms_prompt=").append(URLEncoder.encode(list, "UTF-8"))
+        }
+        if (speechModel in FORMAT_TURNS_MODELS) append("&format_turns=true")
     }
 
     fun connect() {
-        // Universal Streaming is selected by the /v3/ws endpoint itself; the raw key goes in Authorization.
-        val request = Request.Builder().url(URL).header("Authorization", apiKey).build()
+        val request = Request.Builder().url(url()).header("Authorization", apiKey).build()
         ws = client.newWebSocket(request, listener)
     }
 
@@ -439,13 +641,30 @@ private class AssemblyAiRealtimeSession(
                     }
                 }
                 "Termination" -> finishClosed(webSocket)
+                // A refused session (unknown model or language, no credit) says why here and then closes
+                // with a 3xxx code. Unheard, the dictation sat on an empty stream until stop.
+                "Error" -> emitError(
+                    RuntimeException("AssemblyAI realtime error: ${obj["error"]?.jsonPrimitive?.contentOrNull ?: obj}"),
+                )
             }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (done) return   // our own cancel() after an error or a stop
             android.util.Log.w("DictateRT", "assemblyai realtime WS failed (http=${response?.code}): ${t.message}")
             emitError(t)
         }
+
+        // The server ends a session it refuses with its own close frame; OkHttp waits for ours before it
+        // reports onClosed, so without this a close that came without an Error message went unnoticed too.
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            if (code == 1000) {
+                finishClosed(webSocket)
+            } else {
+                emitError(RuntimeException("AssemblyAI closed the realtime stream ($code): $reason"))
+            }
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finishClosed(webSocket)
     }
 
@@ -457,6 +676,11 @@ private class AssemblyAiRealtimeSession(
         val socket = ws ?: return finishClosed(null)
         runCatching { socket.send("""{"type":"Terminate"}""") }
     }
+
+    override fun pendingUploadBytes(): Long = ws?.queueSize() ?: 0L
+
+    // `Termination` answers `Terminate`, after the turn in progress has settled.
+    override val endsWithAnswer: Boolean get() = true
 
     override fun cancel() {
         done = true
@@ -484,7 +708,8 @@ private class AssemblyAiRealtimeSession(
  * ElevenLabs Scribe realtime over `wss://api.elevenlabs.io/v1/speech-to-text/realtime` (config in query
  * params, `xi-api-key` header). 16 kHz mono PCM16 is sent base64 in `input_audio_chunk` messages;
  * `partial_transcript`/`committed_transcript` messages carry the text in `text`. `finish()` sends a final
- * chunk with `commit:true` so the server flushes the last committed transcript.
+ * chunk with `commit:true` so the server flushes the last committed transcript. The custom words go as
+ * `keyterms`, repeated in the query (#466), at a surcharge.
  */
 private class ElevenLabsRealtimeSession(
     private val client: OkHttpClient,
@@ -492,17 +717,20 @@ private class ElevenLabsRealtimeSession(
     private val model: String,
     private val language: String?,
     private val callbacks: RealtimeCallbacks,
+    vocabulary: List<String> = emptyList(),
 ) : RealtimeSession {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var ws: WebSocket? = null
     private val audioGate = RealtimeAudioGate()
+    private val keyterms = VocabularyField.ELEVENLABS_STREAMING.fit(vocabulary)
     @Volatile private var done = false
 
     fun connect() {
         val lang = if (!language.isNullOrBlank() && language != "detect") "&language_code=$language" else ""
+        val terms = keyterms.joinToString("") { "&keyterms=" + URLEncoder.encode(it, "UTF-8") }
         val url = "wss://api.elevenlabs.io/v1/speech-to-text/realtime" +
-            "?model_id=$model&audio_format=pcm_16000&commit_strategy=vad$lang"
+            "?model_id=$model&audio_format=pcm_16000&commit_strategy=vad$lang$terms"
         val request = Request.Builder().url(url).header("xi-api-key", apiKey).build()
         ws = client.newWebSocket(request, listener)
     }
@@ -540,7 +768,7 @@ private class ElevenLabsRealtimeSession(
     private fun sendAudioFrame(socket: WebSocket, pcm16: ByteArray, len: Int) {
         val msg = buildJsonObject {
             put("message_type", "input_audio_chunk")
-            put("audio_base_64", Base64.encodeToString(pcm16, 0, len, Base64.NO_WRAP))
+            put("audio_base_64", base64Of(pcm16, len))
             put("commit", false)
             put("sample_rate", 16_000)
         }.toString()
@@ -561,6 +789,10 @@ private class ElevenLabsRealtimeSession(
             ws?.let { sendCommit(it) }
         }
     }
+
+    // No answer to wait for: the commit comes back as one more committed transcript, like every pause the
+    // server's own voice detection commits, so the stop ends on silence.
+    override fun pendingUploadBytes(): Long = audioGate.pendingBytes() + (ws?.queueSize() ?: 0L)
 
     override fun cancel() {
         audioGate.close()
@@ -596,9 +828,12 @@ private class ElevenLabsRealtimeSession(
  *
  * The transcription model answers in two fields where the conversational live models had one:
  * `interimInputTranscription` is a speculative hypothesis that keeps changing while someone speaks,
- * `inputTranscription` is what stands once they pause. That maps exactly onto the
- * [RealtimeCallbacks] contract — interim replaces the partial, final appends a segment — so text
- * settles as it is spoken instead of all at once when the session ends.
+ * `inputTranscription` is what stands once they pause. Interim replaces the partial. A settled
+ * transcription replaces the whole transcript ([RealtimeCallbacks.onTranscriptReplaced]), because in SMART
+ * mode it carries everything said so far (#488). So text settles as it is spoken instead of all at once
+ * when the session ends.
+ *
+ * [baseUrl] replaces Google's address, for tests only: the app passes none, Gemini has no regions.
  */
 private class GeminiRealtimeSession(
     private val client: OkHttpClient,
@@ -606,24 +841,28 @@ private class GeminiRealtimeSession(
     private val model: String,
     private val language: String?,
     private val callbacks: RealtimeCallbacks,
+    private val baseUrl: String? = null,
     expectedLanguages: List<String> = emptyList(),
+    vocabulary: List<String> = emptyList(),
 ) : RealtimeSession {
 
     private val languageHints = languageHintsOf(language, expectedLanguages)
+    private val customVocabulary = VocabularyField.GEMINI.fit(vocabulary)
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var ws: WebSocket? = null
-    private val transcript = StringBuilder()
     /** The latest speculative text, cleared by every final. What is left at close was heard but never settled. */
     @Volatile private var pendingInterim = ""
+    /** Audio has been sent that no settled transcription covers yet — words are still owed to us. */
+    @Volatile private var audioSinceFinal = false
     private val audioGate = RealtimeAudioGate()
     @Volatile private var finishing = false
     @Volatile private var done = false
 
     fun connect() {
-        val url = "wss://generativelanguage.googleapis.com/ws/" +
-            "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
-        ws = client.newWebSocket(Request.Builder().url(url).build(), listener)
+        val host = baseUrl ?: ("wss://generativelanguage.googleapis.com/ws/" +
+            "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+        ws = client.newWebSocket(Request.Builder().url("$host?key=$apiKey").build(), listener)
     }
 
     private val listener = object : WebSocketListener() {
@@ -659,27 +898,39 @@ private class GeminiRealtimeSession(
                 callbacks.onPartial(hypothesis)
             }
         }
-        server?.get("inputTranscription")?.jsonObject?.get("text")?.jsonPrimitive?.content?.let { chunk ->
-            if (chunk.isNotEmpty()) emitFinal(chunk)
+        // A settled transcription without text is not nothing: it is what "delete everything" leaves.
+        server?.get("inputTranscription")?.jsonObject?.let { settled ->
+            emitSettled(settled["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
         }
         val ended = server?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true ||
             server?.get("generationComplete")?.jsonPrimitive?.booleanOrNull == true
-        if (ended && finishing) finalizeAndClose(webSocket)
+        // Gemini ends a *turn* this way, not only the dictation: a pause in the middle closes one and
+        // opens the next (measured 2026-09-14, a 36 s dictation settled its first turn 4.4 s before the
+        // microphone closed). So an end marker can be the one for a turn before the stop, arriving just as
+        // the stop is sent — and closing on it would drop everything spoken since. Audio that no
+        // transcription has covered yet is the exact test: while some is outstanding this marker is not
+        // ours, and the one that answers our own end of stream is still to come.
+        //
+        // "Sent" has to mean left the phone (#447). On a slow uplink the frames are handed to the socket
+        // long before Google hears them, and a turn that ends in that backlog settles its final and its
+        // marker after the stop, with the rest of the dictation still queued here.
+        if (ended && finishing && !audioSinceFinal && pendingUploadBytes() == 0L) finalizeAndClose(webSocket)
     }
 
     /**
-     * Appends one finalized chunk, guarding against the one thing the protocol does not state: whether
-     * `inputTranscription` carries just the settled segment or everything settled so far. If it repeats
-     * what we already have, only the growth is passed on — otherwise every pause would duplicate the
-     * whole dictation.
+     * Hands the settled transcript on, as a replacement of everything before it.
+     *
+     * Until 2026-11-16 each `inputTranscription` carried only its own turn's words (measured 2026-09-14,
+     * #372) and was appended. On 2026-11-17 Google gave SMART mode voice editing: a later turn may rewrite
+     * or delete what an earlier one settled, so each `inputTranscription` now carries the whole cleaned-up
+     * transcript of the session, and Google's docs tell the client to replace its buffer with it. Appending
+     * it typed a dictation with pauses as A, A+B, A+B+C (#488). No prefix check can turn this back into an
+     * append: the earlier words may come back changed.
      */
-    private fun emitFinal(chunk: String) {
-        val seen = transcript.toString()
-        val addition = if (seen.isNotEmpty() && chunk.startsWith(seen)) chunk.substring(seen.length) else chunk
+    private fun emitSettled(transcript: String) {
         pendingInterim = ""
-        if (addition.isEmpty()) return
-        transcript.append(addition)
-        callbacks.onFinalSegment(addition)
+        audioSinceFinal = false
+        callbacks.onTranscriptReplaced(transcript)
     }
 
     private fun setup(): String = buildJsonObject {
@@ -696,8 +947,16 @@ private class GeminiRealtimeSession(
                 put("languageCodes", buildJsonArray { languageHints.forEach { add(it) } })
                 // SMART drops "um"/"uh", folds spoken self-corrections into the sentence and punctuates.
                 // VERBATIM would hand all of that to the rewording step instead — for a keyboard, clean
-                // text on arrival is worth more than a faithful record of the stumbles.
+                // text on arrival is worth more than a faithful record of the stumbles. The price is taken to
+                // be the batch model's, unmeasured here: "ignore what I said" reads as a correction too (see
+                // OpenAiCompatibleClient.transcribeGeminiInteractions). Since 2026-11-17 SMART also means
+                // voice editing across turns, with no switch of its own, and cumulative finals (#488).
+                // Kept over VERBATIM on Jannis's word: the clean-up is what this provider is chosen for.
                 put("mode", "SMART")
+                // The custom words (#466), beside the languages as Google documents them.
+                if (customVocabulary.isNotEmpty()) {
+                    put("customVocabulary", buildJsonArray { customVocabulary.forEach { add(it) } })
+                }
             }
         }
     }.toString()
@@ -709,10 +968,11 @@ private class GeminiRealtimeSession(
     }
 
     private fun sendAudioFrame(socket: WebSocket, pcm16: ByteArray, len: Int) {
+        audioSinceFinal = true
         val msg = buildJsonObject {
             putJsonObject("realtimeInput") {
                 putJsonObject("audio") {
-                    put("data", Base64.encodeToString(pcm16, 0, len, Base64.NO_WRAP))
+                    put("data", base64Of(pcm16, len))
                     put("mimeType", "audio/pcm;rate=16000")
                 }
             }
@@ -730,6 +990,14 @@ private class GeminiRealtimeSession(
             ws?.let { sendAudioEnd(it) }
         }
     }
+
+    override fun pendingUploadBytes(): Long = audioGate.pendingBytes() + (ws?.queueSize() ?: 0L)
+
+    override val endsWithAnswer: Boolean get() = true
+
+    // Its marker ends a turn of speech, not the stream: a dictation that ends in a pause has no turn left
+    // to end, and after a 3.5 s pause before the stop nothing came at all (both runs, 2026-11-02).
+    override val answersAfterPause: Boolean get() = false
 
     override fun cancel() {
         audioGate.close()
@@ -834,6 +1102,9 @@ private class MistralRealtimeSession(
         runCatching { socket.send("""{"type":"transcription_session.close"}""") }
     }
 
+    // The protocol here is reconstructed, so its `Done` is not trusted as an answer.
+    override fun pendingUploadBytes(): Long = ws?.queueSize() ?: 0L
+
     override fun cancel() {
         done = true
         runCatching { ws?.close(1000, null) }
@@ -871,12 +1142,15 @@ private class MistralRealtimeSession(
  * Text that is still unsettled when the socket closes is emitted as a final segment, so the tail of a
  * dictation survives a close that arrives before the last `is_final`/`EndOfTurn`.
  */
-private class DeepgramRealtimeSession(
+internal class DeepgramRealtimeSession(
     private val client: OkHttpClient,
     private val apiKey: String,
     private val model: String,
     private val language: String?,
     private val callbacks: RealtimeCallbacks,
+    private val vocabulary: List<String> = emptyList(),
+    /** Scheme and host — Deepgram's own, except in tests. */
+    private val host: String = HOST,
 ) : RealtimeSession {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -898,8 +1172,9 @@ private class DeepgramRealtimeSession(
 
     private fun listenUrl(): String {
         val lang = pinnedLanguage?.let { "&language=$it" }.orEmpty()
-        return "wss://api.deepgram.com/v1/listen?model=$model" +
-            "&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true$lang"
+        return "$host/v1/listen?model=$model" +
+            "&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true$lang" +
+            OpenAiCompatibleClient.deepgramVocabularyQuery(model, vocabulary)
     }
 
     /**
@@ -912,8 +1187,11 @@ private class DeepgramRealtimeSession(
             ?.takeIf { model.endsWith("multi") }
             ?.let { "&language_hint=${it.substringBefore('-')}" }
             .orEmpty()
-        return "wss://api.deepgram.com/v2/listen?model=$model&encoding=linear16&sample_rate=16000$hint"
+        return "$host/v2/listen?model=$model&encoding=linear16&sample_rate=16000$hint" +
+            OpenAiCompatibleClient.deepgramVocabularyQuery(model, vocabulary)
     }
+
+    private companion object { const val HOST = "wss://api.deepgram.com" }
 
     private val listener = object : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -936,6 +1214,21 @@ private class DeepgramRealtimeSession(
             android.util.Log.w("DictateRT", "deepgram realtime WS failed (http=${response?.code}): ${t.message}")
             emitError(t)
         }
+
+        // The close *is* Deepgram's end of stream: it answers CloseStream with the last Results, a Metadata
+        // message and its own close frame, 0.18 s after the stop (measured 2026-11-02). OkHttp reports a
+        // close the server starts as onClosing and waits for ours before onClosed, so taken only there the
+        // end went unnoticed and every dictation sat out the 1.2 s silence window instead (#447).
+        // Nova closes with 1000, Flux with an empty close frame, which OkHttp reads as 1005 (both measured,
+        // with and without a pause before the stop). Any other code is Deepgram failing or refusing the
+        // stream, and the recording is worth more than what it settled before that.
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            if (code == 1000 || code == 1005) {
+                finishClosed(webSocket)
+            } else {
+                emitError(RuntimeException("Deepgram closed the realtime stream ($code): $reason"))
+            }
+        }
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finishClosed(webSocket)
     }
 
@@ -948,6 +1241,11 @@ private class DeepgramRealtimeSession(
         // Ask Deepgram to flush the last segment; it then emits it and closes.
         runCatching { socket.send("""{"type":"CloseStream"}""") }
     }
+
+    override fun pendingUploadBytes(): Long = ws?.queueSize() ?: 0L
+
+    // Deepgram closes the socket itself once it has transcribed everything before `CloseStream`.
+    override val endsWithAnswer: Boolean get() = true
 
     override fun cancel() {
         done = true
@@ -986,6 +1284,240 @@ private class DeepgramRealtimeSession(
 }
 
 /**
+ * xAI Grok Voice Transcribe over `wss://api.x.ai/v1/stt` (issue #435). Everything is configured in the
+ * query and the Bearer header — there is no setup message — and 16 kHz mono PCM16 goes out as raw binary
+ * frames. The server announces `transcript.created` once its recogniser is up and asks for no audio before
+ * that, so the microphone's first frames wait in a [RealtimeAudioGate] until it does.
+ *
+ * What comes back looks like Deepgram's results and does not mean the same thing; that difference is all
+ * of [XaiTranscriptAssembler]. Stop sends `finalize` — xAI's documented push-to-talk release, which
+ * settles the utterance in progress at once instead of after the endpointing silence — and then
+ * `audio.done`, which the server answers with `transcript.done` before it closes.
+ *
+ * `language` is sent only where xAI formats numbers for it ([OpenAiCompatibleClient.xaiLanguage]); it
+ * never limits which language is recognised. Endpointing stays at xAI's 400 ms: an utterance final is a
+ * point where text settles, and the app decides for itself when the dictation ends.
+ */
+internal class XaiRealtimeSession(
+    private val client: OkHttpClient,
+    private val apiKey: String,
+    private val model: String,
+    private val language: String?,
+    private val callbacks: RealtimeCallbacks,
+    private val vocabulary: List<String> = emptyList(),
+    /** The socket address without its query — xAI's own, except in tests. */
+    private val endpoint: String = URL,
+) : RealtimeSession {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private var ws: WebSocket? = null
+    private val audioGate = RealtimeAudioGate()
+    private val transcript = XaiTranscriptAssembler(callbacks)
+    @Volatile private var done = false
+
+    private companion object {
+        const val URL = "wss://api.x.ai/v1/stt"
+    }
+
+    /** The socket URL with the session's configuration in its query. */
+    internal fun url(): String = buildString {
+        append(endpoint).append("?sample_rate=16000&encoding=pcm&interim_results=true")
+        if (model.isNotBlank()) append("&model=").append(URLEncoder.encode(model, "UTF-8"))
+        OpenAiCompatibleClient.xaiLanguage(language)?.let { append("&language=").append(it) }
+        // The custom words (#466), repeated as on the file endpoint.
+        VocabularyField.XAI.fit(vocabulary).forEach { append("&keyterm=").append(URLEncoder.encode(it, "UTF-8")) }
+    }
+
+    fun connect() {
+        val request = Request.Builder().url(url()).header("Authorization", "Bearer $apiKey").build()
+        ws = client.newWebSocket(request, listener)
+    }
+
+    private val listener = object : WebSocketListener() {
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+            fun string(name: String) = (obj[name] as? JsonPrimitive)?.contentOrNull
+            fun flag(name: String) = (obj[name] as? JsonPrimitive)?.booleanOrNull == true
+            when (string("type")) {
+                "transcript.created" -> audioGate.markReady(
+                    send = { pcm16, len -> runCatching { webSocket.send(pcm16.toByteString(0, len)) } },
+                    finish = { sendEnd(webSocket) },
+                )
+                "transcript.partial" -> transcript.onPartial(
+                    text = string("text").orEmpty(),
+                    isFinal = flag("is_final"),
+                    speechFinal = flag("speech_final"),
+                )
+                "transcript.done" -> {
+                    transcript.onDone(string("text").orEmpty())
+                    finishClosed(webSocket)
+                }
+                // Almost every error closes the session on xAI's side anyway; the one that does not — a
+                // client message it could not parse — cannot come from the two fixed ones sent here.
+                "error" -> emitError(RuntimeException("xAI realtime error: ${string("message") ?: text}"))
+            }
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            android.util.Log.w("DictateRT", "xai realtime WS failed (http=${response?.code}): ${t.message}")
+            emitError(t)
+        }
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finishClosed(webSocket)
+    }
+
+    override fun sendAudio(pcm16: ByteArray, len: Int) {
+        audioGate.sendAudio(pcm16, len) { audio, length ->
+            runCatching { ws?.send(audio.toByteString(0, length)) }
+        }
+    }
+
+    private fun sendEnd(socket: WebSocket) {
+        runCatching {
+            socket.send("""{"type":"finalize"}""")
+            socket.send("""{"type":"audio.done"}""")
+        }
+    }
+
+    override fun finish() {
+        audioGate.finish {
+            ws?.let { sendEnd(it) }
+        }
+    }
+
+    override fun pendingUploadBytes(): Long = audioGate.pendingBytes() + (ws?.queueSize() ?: 0L)
+
+    // `transcript.done` answers `audio.done`: 0.31 s after the stop, 0.11 s after a 3.5 s pause before it
+    // (grok-voice-transcribe-2.0, measured 2026-11-02).
+    override val endsWithAnswer: Boolean get() = true
+
+    override fun cancel() {
+        audioGate.close()
+        done = true
+        runCatching { ws?.close(1000, null) }
+        callbacks.onClosed()
+    }
+
+    private fun emitError(t: Throwable) {
+        if (done) return
+        done = true
+        audioGate.close()
+        runCatching { ws?.cancel() }
+        callbacks.onError(t)
+        callbacks.onClosed()
+    }
+
+    private fun finishClosed(webSocket: WebSocket?) {
+        if (done) return
+        done = true
+        audioGate.close()
+        transcript.flush()
+        runCatching { (webSocket ?: ws)?.close(1000, null) }
+        callbacks.onClosed()
+    }
+}
+
+/**
+ * Turns xAI's streaming events into [RealtimeCallbacks] (issue #435) — the part of its protocol the
+ * documentation states loosely and two other projects had to measure.
+ *
+ * Every event is a `transcript.partial` with two flags, which between them mean three things:
+ *  - **interim** (`is_final` false): a guess at the audio *since the last lock*, not at the utterance.
+ *  - **chunk final** (`is_final` only): about three seconds of speech, locked.
+ *  - **utterance final** (both): the speaker paused, and the event restates the **whole utterance** —
+ *    every chunk final inside it again, re-punctuated.
+ *
+ * So a chunk final is never handed on as a final segment. Doing that and then appending the utterance
+ * final is how pipecat came to print every sentence twice (pipecat-ai/pipecat#5671: 76 % of its benchmark
+ * transcripts doubled). Chunks are held, shown in the preview with the interim that follows them, and
+ * replaced by the utterance final. Captured against the live endpoint by pipecat and by
+ * Project-N-E-K-O/N.E.K.O#3073, and the two agree:
+ *
+ *     interim       "my order"
+ *     chunk final   "my order number"
+ *     interim       "is four"
+ *     chunk final   "is four two one."
+ *     utterance     "my order number is four two one."
+ *
+ * N.E.K.O also found that noise produces empty events of the two other kinds — 34 in 25 seconds — and
+ * never an utterance final; they change nothing here. An utterance final that is itself empty falls back
+ * to its own chunks, so a blank restatement cannot swallow text the server had already locked.
+ *
+ * `transcript.done` is the one event nobody has pinned down: the reference calls its text the "final
+ * transcript", and its own example carries an empty one. So it is believed only where no reading of it
+ * could repeat anything — while nothing has been settled yet. Otherwise what is still open when the
+ * session ends is settled from what is here: its locked chunks, then the last guess, because a word heard
+ * and not confirmed is worth more than one dropped.
+ *
+ * Only ever driven from one socket's reader thread, so it keeps no locks.
+ */
+internal class XaiTranscriptAssembler(private val callbacks: RealtimeCallbacks) {
+
+    /** The chunk finals of the utterance in progress — locked text its utterance final will restate. */
+    private val locked = mutableListOf<String>()
+
+    /** The guess at the audio after the last lock. */
+    private var interim = ""
+
+    /** What the preview last showed, so a run of identical empty events does not repaint it each time. */
+    private var shown = ""
+
+    /** Whether any final segment has gone out, which is all [onDone] needs to know. */
+    private var settledAny = false
+
+    fun onPartial(text: String, isFinal: Boolean, speechFinal: Boolean) {
+        val piece = text.trim()
+        when {
+            isFinal && speechFinal -> {
+                val chunks = locked.toList()
+                locked.clear()
+                interim = ""
+                shown = ""
+                if (piece.isNotEmpty()) settle(piece) else chunks.forEach(::settle)
+            }
+            isFinal -> {
+                if (piece.isNotEmpty()) locked += piece
+                interim = ""
+                preview()
+            }
+            else -> {
+                interim = piece
+                preview()
+            }
+        }
+    }
+
+    fun onDone(text: String) {
+        val piece = text.trim()
+        if (!settledAny && piece.isNotEmpty()) {
+            locked.clear()
+            interim = ""
+            settle(piece)
+        }
+        flush()
+    }
+
+    /** Settles whatever the server never did — locked chunks first, then the last guess. */
+    fun flush() {
+        val open = locked + interim
+        locked.clear()
+        interim = ""
+        open.filter { it.isNotEmpty() }.forEach(::settle)
+    }
+
+    private fun preview() {
+        val text = (locked + interim).filter { it.isNotEmpty() }.joinToString(" ")
+        if (text == shown) return
+        shown = text
+        callbacks.onPartial(text)
+    }
+
+    private fun settle(piece: String) {
+        settledAny = true
+        callbacks.onFinalSegment(piece)
+    }
+}
+
+/**
  * True for OpenAI's gpt-transcribe generation, which renamed the singular `language` field to a
  * `languages` array. Matched on the id prefix so later snapshots and variants are covered, while
  * gpt-realtime-whisper and the gpt-4o-*-transcribe models keep the old field (issue #248).
@@ -1020,3 +1552,23 @@ internal fun languageHintsOf(language: String?, expectedLanguages: List<String>)
     return (if (pinned != null) listOf(pinned) else expectedLanguages)
         .filter { it.isNotBlank() && it != "detect" }
 }
+
+/**
+ * [languageHintsOf] as AssemblyAI's Universal-3.6 Pro takes them in `language_codes`, on the streaming
+ * socket and the Dictation endpoint alike: base subtags (`pt-BR` is refused, `pt` taken), and only codes of
+ * [AssemblyAiRealtimeSession.PRO_LANGUAGE_CODES], since one code the model does not know fails the whole
+ * request.
+ */
+internal fun universalProLanguageCodes(language: String?, expectedLanguages: List<String>): List<String> =
+    languageHintsOf(language, expectedLanguages)
+        .map { it.substringBefore('-').lowercase() }
+        .filter { it in AssemblyAiRealtimeSession.PRO_LANGUAGE_CODES }
+        .distinct()
+
+/**
+ * The first [len] bytes of [pcm16] in Base64, unwrapped, as the sockets that frame audio as JSON want it.
+ * java.util's encoder, as the batch client uses (minSdk 26): android.util's only exists on a device, and
+ * the provider check streams through these sessions on the JVM.
+ */
+private fun base64Of(pcm16: ByteArray, len: Int): String =
+    Base64.getEncoder().encodeToString(if (len == pcm16.size) pcm16 else pcm16.copyOf(len))

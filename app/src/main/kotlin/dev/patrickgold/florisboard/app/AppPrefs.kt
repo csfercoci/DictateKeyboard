@@ -23,10 +23,13 @@ import dev.patrickgold.florisboard.app.settings.theme.ColorPreferenceSerializer
 import dev.patrickgold.florisboard.app.settings.theme.DisplayKbdAfterDialogs
 import dev.patrickgold.florisboard.app.settings.theme.SnyggLevel
 import dev.patrickgold.florisboard.app.setup.NotificationPermissionState
+import dev.patrickgold.florisboard.dictate.DictateFloatingButtonAppScope
 import dev.patrickgold.florisboard.dictate.DictateFloatingButtonDesign
+import dev.patrickgold.florisboard.dictate.DictateFloatingButtonShowWhen
 import dev.patrickgold.florisboard.dictate.DictateLongformMode
 import dev.patrickgold.florisboard.dictate.audio.AudioSpeedUp
 import dev.patrickgold.florisboard.dictate.audio.DictateAudioSource
+import dev.patrickgold.florisboard.dictate.provider.ProviderRegistry
 import dev.patrickgold.florisboard.dictate.DictateFloatingButtonSize
 import dev.patrickgold.florisboard.dictate.DictateLegacyLayout
 import dev.patrickgold.florisboard.dictate.DictatePromptsLayout
@@ -36,6 +39,7 @@ import dev.patrickgold.florisboard.dictate.data.mappings.DictateMappings
 import dev.patrickgold.florisboard.dictate.gif.GifContentFilter
 import dev.patrickgold.florisboard.dictate.gif.GifHistory
 import dev.patrickgold.florisboard.dictate.overlay.BubbleAnchors
+import dev.patrickgold.florisboard.dictate.overlay.BubbleApps
 import dev.patrickgold.florisboard.dictate.provider.DictateProxyType
 import dev.patrickgold.florisboard.dictate.provider.ProviderAccounts
 import dev.patrickgold.florisboard.dictate.sticker.StickerHistory
@@ -51,7 +55,6 @@ import dev.patrickgold.florisboard.ime.keyboard.DoubleSpaceAction
 import dev.patrickgold.florisboard.ime.keyboard.IncognitoMode
 import dev.patrickgold.florisboard.ime.keyboard.SpaceBarMode
 import dev.patrickgold.florisboard.ime.landscapeinput.LandscapeInputUiMode
-import dev.patrickgold.florisboard.ime.media.emoji.EmojiHairStyle
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiHistory
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSkinTone
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSuggestionType
@@ -63,6 +66,7 @@ import dev.patrickgold.florisboard.ime.smartbar.IncognitoDisplayMode
 import dev.patrickgold.florisboard.ime.smartbar.SmartbarLayout
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickAction
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionArrangement
+import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionSecondActions
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionJsonConfig
 import dev.patrickgold.florisboard.ime.text.gestures.SwipeAction
 import dev.patrickgold.florisboard.ime.text.key.KeyCode
@@ -130,6 +134,13 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "clipboard__suggestion_timeout",
             default = 60,
         )
+        // The links, email addresses and phone numbers pulled out of a copied text as chips of their own,
+        // beside the clip itself (issue #429). On by default because that is how it always behaved; off
+        // leaves the clip as the only thing offered, which is also what Gboard's equivalent switch does.
+        val suggestionShowExtracted = boolean(
+            key = "clipboard__suggestion_show_extracted",
+            default = true,
+        )
         val historyEnabled = boolean(
             key = "clipboard__history_enabled",
             default = false,
@@ -151,6 +162,12 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
                 historyNumGridColumnsLandscape
             }
         }
+        // Off by default since issue #395: pins only ever grow, so on top they pushed what was just
+        // copied further down with every one added. The header tabs keep them one tap away below.
+        val historyPinnedOnTop = boolean(
+            key = "clipboard__history_pinned_on_top",
+            default = false,
+        )
         val historyAutoCleanOldEnabled = boolean(
             key = "clipboard__history_auto_clean_old_enabled",
             default = false,
@@ -300,13 +317,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             default = "openai",
         )
 
-        // On-device offline fallback (issue #104): when the active provider is a cloud one and its call
-        // fails because the device is offline (after the normal retries), retry once on-device using the
-        // local provider's downloaded model. No effect if the local model isn't installed, or if the
-        // active provider is already the local one.
-        val localFallbackEnabled = boolean(
-            key = "dictate__local_fallback_enabled",
-            default = false,
+        // The provider that takes over a dictation the active transcription provider cannot handle, as a
+        // provider account id; empty is off. The on-device engine (issue #104, id "local") takes over when
+        // the device is offline or the request times out; any other set-up provider (issue #455) only when
+        // the active one cannot be reached at all. See TranscriptionFallback. Replaces the boolean
+        // `dictate__local_fallback_enabled`, which migrate() carries over as "local".
+        val transcriptionFallbackId = string(
+            key = "dictate__transcription_fallback",
+            default = "",
         )
 
         // Wear OS standalone (#106): when on, the paired watch is allowed to transcribe by itself and
@@ -356,6 +374,10 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__proxy_password",
             default = "",
         )
+        /**
+         * DEPRECATED: the app-wide switch, now [dev.patrickgold.florisboard.dictate.provider.ProviderAccount.trustUserCerts]
+         * per account (#383). Read once by the migrator, which turns it off; never for a live call.
+         */
         val trustUserCertificates = boolean(
             key = "dictate__trust_user_certificates",
             default = false,
@@ -369,6 +391,9 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
          * adjustable at all is the self-hosted end of the range, where a model on a slow machine can
          * think for longer than that before it answers. Uploads are not capped by this: while bytes are
          * moving, every one of them starts the clock again.
+         *
+         * It also ends the automatic retries: once a request has been going this long, it fails rather
+         * than starting another attempt, which the resend chip leaves to the user (#438).
          *
          * The file import ignores anything lower than its own, more generous limits — a screen with a
          * cancel button on it is not the place to give up early.
@@ -422,6 +447,8 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         // layout's record button (issue #238). Defaults to LEVEL (mic-reactive), which doubles as
         // feedback that the microphone is hearing something; PULSE restores the pre-rewrite look and
         // STATIC removes the movement entirely for anyone who finds it distracting while speaking.
+        // WAVE (issue #371) swaps the Smartbar dot for a scrolling waveform, which is the only one of
+        // the four that shows whether the *last* second was quiet.
         val recordingAnimation = enum(
             key = "dictate__recording_animation",
             default = DictateRecordingAnimation.LEVEL,
@@ -456,6 +483,21 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         val paragraphSplitWords = int(
             key = "dictate__paragraph_split_words",
             default = 0,
+        )
+        // Leave the full stop off a dictation that is a single sentence (issue #468) — notes, list items,
+        // chat replies. Off by default: in running text the stop belongs there. Several sentences keep every
+        // mark, and a dictation right behind one puts its stop back (see FinalFullStop, DictateController.seamFor).
+        val dropFinalFullStop = boolean(
+            key = "dictate__drop_final_full_stop",
+            default = false,
+        )
+        // Case a dictation's first letter for where it lands (issue #476): small in the middle of a sentence,
+        // where the dictionaries write the word small; a capital after a sentence end. On by default — a
+        // provider capitalises every utterance, and in the middle of a sentence that is nearly always wrong.
+        // See applySeamCase, DictateController.seamFor.
+        val seamCase = boolean(
+            key = "dictate__seam_case",
+            default = true,
         )
         // Long-press the send (mic) button while recording to transcribe with the on-device model instead
         // of the configured cloud provider (issue #228), for a quick offline one-off without digging
@@ -536,12 +578,12 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__floating_button_enabled",
             default = false,
         )
-        // Whether the floating button also shows while the Dictate keyboard itself is the active input
-        // method. Default off: when our own keyboard is up it already has a mic key, so the bubble would
-        // be redundant; turning this on shows it everywhere regardless of the active keyboard.
-        val floatingButtonShowWithDictateKeyboard = boolean(
-            key = "dictate__floating_button_show_with_dictate_keyboard",
-            default = false,
+        // When the floating button comes up (issue #439): as soon as a field is selected, only while a
+        // keyboard is open, or also over the Dictate keyboard. Replaces the boolean
+        // `dictate__floating_button_show_with_dictate_keyboard`, which migrate() carries over.
+        val floatingButtonShowWhen = enum(
+            key = "dictate__floating_button_show_when",
+            default = DictateFloatingButtonShowWhen.FIELD_SELECTED,
         )
         // Visual style of the floating button: a compact ring (RING) or a bubble that expands into a pill
         // with a timer + live waveform while active (PILL). See DictateFloatingButtonDesign.
@@ -586,10 +628,32 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             default = BubbleAnchors.Empty,
             serializer = BubbleAnchors.Serializer,
         )
-        // Vibrate briefly when the button is tapped.
-        val floatingButtonHaptic = boolean(
-            key = "dictate__floating_button_haptic",
+        // Which apps the button may appear over (issue #392). ALL by default, so the setting changes
+        // nothing until someone opens it. Note the load order: the accessibility service can connect
+        // before the preference store has finished loading, so the first value the bubble sees is this
+        // default — it fails open, and the flow re-emits the real one a moment later.
+        val floatingButtonAppScope = enum(
+            key = "dictate__floating_button_app_scope",
+            default = DictateFloatingButtonAppScope.ALL,
+        )
+        // The apps themselves. One list for both directions of floatingButtonAppScope, so switching the
+        // mode keeps the selection rather than silently emptying it.
+        val floatingButtonApps = custom(
+            key = "dictate__floating_button_apps",
+            default = BubbleApps.Empty,
+            serializer = BubbleApps.Serializer,
+        )
+        // The small buttons beside the bubble, ticked together in one "Extra buttons" dialog
+        // (BubbleSideButton). The cancel × used to be always there, so it stays on unless taken away; the
+        // pause button (e-mail, 2026-10-20) is new and joins nobody's overlay unasked. Whether the bubble
+        // vibrates on a tap is no longer a switch of its own: it follows the keyboard's haptic feedback.
+        val floatingButtonCancelEnabled = boolean(
+            key = "dictate__floating_button_cancel_enabled",
             default = true,
+        )
+        val floatingButtonPauseEnabled = boolean(
+            key = "dictate__floating_button_pause_enabled",
+            default = false,
         )
         // Optional undo control on the floating button (issue #133): when on, an undo button appears
         // next to the bubble after a dictation and removes the last inserted text in one tap. Off by
@@ -607,15 +671,28 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__floating_button_copy_to_clipboard",
             default = false,
         )
-        // Whether the user has opened the floating-button screen at least once (clears the "New" badge).
-        val floatingButtonHintSeen = boolean(
-            key = "dictate__floating_button_hint_seen",
+        // Extra entries in the menu the hold opens (issue #408), below the prompts. All off by default:
+        // for a Gboard + bubble user that menu is the only route to their prompts, so nothing joins it
+        // unasked. The hold is also the only free gesture the button has — #357 is why these are menu
+        // entries and not a second gesture.
+        //
+        // The language rows (discussion #454) list the transcription languages to pick the active one from,
+        // for people who dictate only through the button and had to open a keyboard to switch.
+        val floatingButtonMenuLanguage = boolean(
+            key = "dictate__floating_button_menu_language",
             default = false,
         )
-        // App version whose one-time floating-button Smartbar spotlight has already been shown.
-        val floatingButtonSpotlightVersion = string(
-            key = "dictate__floating_button_spotlight_version",
-            default = "",
+        val floatingButtonMenuTranscribeFile = boolean(
+            key = "dictate__floating_button_menu_transcribe_file",
+            default = false,
+        )
+        val floatingButtonMenuHistory = boolean(
+            key = "dictate__floating_button_menu_history",
+            default = false,
+        )
+        val floatingButtonMenuSettings = boolean(
+            key = "dictate__floating_button_menu_settings",
+            default = false,
         )
         // --- Output behavior (roadmap section 10) ------------------------------------------------
         // Press Enter / trigger the editor action automatically after committing a transcription.
@@ -649,8 +726,8 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         // --- Long-form segmented dictation (issue #170) ------------------------------------------
         // Transcribe long dictations segment-by-segment in the background while you keep talking, so you
         // don't wait for one big upload at the end. OFF by default; MANUAL shows the "Next" button, AUTO
-        // additionally uses Silero VAD + Smart Turn v3 at speech pauses. Keyboard-only, not for realtime /
-        // live-prompt / multimodal.
+        // additionally uses Silero VAD + Smart Turn v3 at speech pauses. Keyboard and floating button (#460),
+        // not for realtime / live-prompt / multimodal / system voice input.
         val longformMode = enum(
             key = "dictate__longform_mode",
             default = DictateLongformMode.OFF,
@@ -742,6 +819,32 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__history_audio_budget_mb",
             default = 200,
         )
+        // --- Folder export (issue #379) ----------------------------------------------------------
+        // A SAF tree URI we hold a persisted read+write grant on. Every finished dictation is written
+        // into it as a plain .txt the moment it exists, so whatever the user already runs on that folder
+        // (a sync client, a script, an agent) can pick it up. Empty = off, which is also where a revoked
+        // grant lands. Deliberately not an account integration: the app writes files, it never uploads.
+        val historyExportFolderUri = string(
+            key = "dictate__history_export_folder_uri",
+            default = "",
+        )
+        // Display name of that folder, so the settings row can name it without touching SAF.
+        val historyExportFolderName = string(
+            key = "dictate__history_export_folder_name",
+            default = "",
+        )
+        // Also write the retained WAV next to the transcript. Only does anything while audio retention
+        // is on — without it the recording is deleted as soon as it has been transcribed.
+        val historyExportAudio = boolean(
+            key = "dictate__history_export_audio",
+            default = false,
+        )
+        // Epoch millis of the last write that failed (0 = none since the last success), so the settings
+        // row can say so. There is no retry queue; "export everything" is the catch-up.
+        val historyExportLastFailure = long(
+            key = "dictate__history_export_last_failure",
+            default = 0L,
+        )
         // --- Lifetime dictation statistics (issue #142) ------------------------------------------
         // Never auto-reset (unlike totalAudioSeconds below, which the rate nudge clears); only the user
         // can reset them from the stats screen. Updated centrally after each successful dictation.
@@ -800,6 +903,24 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__changelog_nudge_version",
             default = "",
         )
+        // When the Smartbar nudge for SayOVA falls due, in epoch milliseconds. 0 until the first keyboard
+        // open with no other nudge to show; that open schedules it a few days later, so it never arrives
+        // together with the update notice. See DictateController.maybePromptSayova.
+        val sayovaNudgeDueAt = long(
+            key = "dictate__sayova_nudge_due_at",
+            default = 0L,
+        )
+        // Set once the SayOVA nudge was tapped or waved away, so it never reappears.
+        val sayovaNudgeDone = boolean(
+            key = "dictate__sayova_nudge_done",
+            default = false,
+        )
+        // The switch-off notices (#503) the user has answered, one Retirement.key per model and date,
+        // comma-separated. A new date for the same model is a new key, and so news again.
+        val retiringModelsTold = string(
+            key = "dictate__retiring_models_told",
+            default = "",
+        )
         // Comma-separated dictation language codes the user cycles through on the recording bar
         // (see DictateLanguages; "detect" = auto-detect). Default mirrors the legacy app.
         val inputLanguages = string(
@@ -811,6 +932,22 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         val activeInputLanguage = string(
             key = "dictate__active_input_language",
             default = "detect",
+        )
+        // The language a shared file is transcribed in, once one has been picked on the share screen
+        // (issue #461). Blank until then, which means the active dictation language, as before. Its own
+        // value because a shared voice message is somebody else speaking: the keyboard's language says
+        // what the user dictates in, not what they are sent.
+        val importLanguage = string(
+            key = "dictate__import_language",
+            default = "",
+        )
+        // Switching the keyboard's language also switches the dictation language, when that language is
+        // one of inputLanguages (issue #431). Off by default: #347 settled that a layout says nothing
+        // about the spoken language for most people, so this is for the ones for whom it does. Acts on
+        // the switch only — never on opening the keyboard — so a language picked by hand stays picked.
+        val languageFollowsKeyboard = boolean(
+            key = "dictate__language_follows_keyboard",
+            default = false,
         )
         // Guard so the one-time seeding of the device/system dictation language (added on top of the
         // default detect,en) runs only once on a fresh install. See
@@ -824,13 +961,8 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__legacy_imported",
             default = false,
         )
-        // Guard for the one-time injection of the live-prompt Smartbar action into arrangements that
-        // were saved before the action existed (otherwise upgrading users never see it).
-        val livePromptActionMigrated = boolean(
-            key = "dictate__live_prompt_action_migrated",
-            default = false,
-        )
-        // Same one-time injection for the AI prompt-panel Smartbar action (DICTATE_PROMPTS).
+        // Guard for the one-time injection of the AI prompt-panel Smartbar action (DICTATE_PROMPTS) into
+        // arrangements saved before it existed.
         val promptsActionMigrated = boolean(
             key = "dictate__prompts_action_migrated",
             default = false,
@@ -866,14 +998,21 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "dictate__rewording_enabled",
             default = true,
         )
-        // Reasoning effort sent as OpenAI-compatible `reasoning_effort` on rewording chat calls for
-        // reasoning models (issue #141). OFF omits the field, so non-reasoning models are unaffected.
+        // The spoken command word (issue #139): a dictation opening with it runs as a live prompt
+        // instead of being inserted. Blank (the default) switches the whole recognition off — there is
+        // no word everyone says rarely enough to be a safe default, so the user picks their own.
+        val commandTriggerWord = string(
+            key = "dictate__command_trigger_word",
+            default = "",
+        )
+        // The old global reasoning effort (#141). Since 2026-11-04 each account holds its own
+        // (ProviderAccount.chatReasoning); this is only read once, by migrateReasoningToAccountsIfNeeded,
+        // which then resets it to OFF. Kept so a backup from an older version still moves into the accounts.
         val rewordingReasoningEffort = enum(
             key = "dictate__rewording_reasoning_effort",
             default = DictateReasoningEffort.OFF,
         )
-        // The wire value sent as `reasoning_effort` when the setting is CUSTOM (issue #186), e.g. a value
-        // a specific provider expects. Blank → the field is omitted.
+        // The old global setting's Custom word (#186), migrated with it.
         val rewordingReasoningEffortCustom = string(
             key = "dictate__rewording_reasoning_effort_custom",
             default = "",
@@ -975,6 +1114,21 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
     }
 
+    /**
+     * Whether word learning is actually running — the switch **and** the dictionary it writes into.
+     *
+     * The settings screen has always greyed the learning switch out while the internal user dictionary
+     * is off, because promotion writes into exactly that dictionary and a learned word could otherwise
+     * never graduate. The engine never knew about that dependency: it read the switch alone, so the
+     * combination "learning on, internal dictionary off" learned words all the way into a dictionary
+     * that was then not consulted — half-working in the way the comment on that screen warns about.
+     *
+     * Reachable for real since issue #375 turned learning on by default: anyone who had switched the
+     * internal dictionary off would land in exactly that state without ever touching the learning switch.
+     */
+    val wordLearningIsOn: Boolean
+        get() = suggestion.learnTypedWords.get() && dictionary.enableFlorisUserDictionary.get()
+
     val dictionary = Dictionary()
     inner class Dictionary {
         val enableSystemUserDictionary = boolean(
@@ -992,10 +1146,6 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         val preferredSkinTone = enum(
             key = "emoji__preferred_skin_tone",
             default = EmojiSkinTone.DEFAULT,
-        )
-        val preferredHairStyle = enum(
-            key = "emoji__preferred_hair_style",
-            default = EmojiHairStyle.DEFAULT,
         )
         val historyEnabled = boolean(
             key = "emoji__history_enabled",
@@ -1061,9 +1211,13 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
 
     val gif = Gif()
     inner class Gif {
+        // "gif__enabled" (default off) was read by nothing but the settings summary, so GIF search ran
+        // with it off. Made to work, it would have switched GIFs off for everyone who had added a key
+        // without touching it; a new key that starts on keeps them working, and off now means off. The
+        // old key is dropped in migrate().
         val enabled = boolean(
-            key = "gif__enabled",
-            default = false,
+            key = "gif__search_enabled",
+            default = true,
         )
         // Bring-your-own KLIPY API key (see KlipyGifProvider). Empty = GIF search disabled.
         val klipyApiKey = string(
@@ -1084,6 +1238,21 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "gif__history",
             default = GifHistory.Empty,
             serializer = GifHistory.Serializer,
+        )
+    }
+
+    // On-device translation bar (issue #424). Both are catalog codes ("de", "zh_hant", "en"); the source
+    // may also be empty, which means "detect it". The target is empty until the bar is first opened, when
+    // it is set to the likeliest choice (see TranslateBarController.initialTarget) and then remembered.
+    val translation = Translation()
+    inner class Translation {
+        val sourceLanguage = string(
+            key = "translation__source_language",
+            default = "",
+        )
+        val targetLanguage = string(
+            key = "translation__target_language",
+            default = "",
         )
     }
 
@@ -1142,17 +1311,28 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "gestures__swipe_down",
             default = SwipeAction.HIDE_KEYBOARD,
         )
+        // Off by default (issue #418), where FlorisBoard switched the language. That default was harmless
+        // while a swipe hardly ever fired; since the swipe commits under the finger (#327) it fires every
+        // time, so a thumb sliding sideways over the letters changed the language by accident. Anyone with
+        // two or more languages has the globe on the utility key anyway.
         val swipeLeft = enum(
             key = "gestures__swipe_left",
-            default = SwipeAction.SWITCH_TO_NEXT_SUBTYPE,
+            default = SwipeAction.NO_ACTION,
         )
         val swipeRight = enum(
             key = "gestures__swipe_right",
-            default = SwipeAction.SWITCH_TO_PREV_SUBTYPE,
+            default = SwipeAction.NO_ACTION,
         )
+        // Up and down default to a cursor move, where up used to do nothing at all (issue #364): the
+        // vertical glide they switch on is the other half of the one left/right have had all along, and a
+        // trackpad that only goes sideways was the complaint that asked for it.
         val spaceBarSwipeUp = enum(
             key = "gestures__space_bar_swipe_up",
-            default = SwipeAction.NO_ACTION,
+            default = SwipeAction.MOVE_CURSOR_UP,
+        )
+        val spaceBarSwipeDown = enum(
+            key = "gestures__space_bar_swipe_down",
+            default = SwipeAction.MOVE_CURSOR_DOWN,
         )
         val spaceBarSwipeLeft = enum(
             key = "gestures__space_bar_swipe_left",
@@ -1173,6 +1353,13 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         val deleteKeyLongPress = enum(
             key = "gestures__delete_key_long_press",
             default = SwipeAction.DELETE_CHARACTER,
+        )
+        // On by default (issue #366): for anyone who only taps ?123 nothing changes except that the layer
+        // appears under the finger instead of on the lift, and holding it open is the gesture people arrive
+        // from an iPhone expecting. Switchable all the same, because it does claim the slide off the key.
+        val momentaryLayer = boolean(
+            key = "gestures__momentary_layer",
+            default = true,
         )
         val swipeDistanceThreshold = int(
             key = "gestures__swipe_distance_threshold",
@@ -1365,6 +1552,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "keyboard__hinted_symbols_mode",
             default = KeyHintMode.SMART_PRIORITY,
         )
+        /**
+         * Whether both symbol pages are the user's own (issue #342), in every language. What is on them
+         * is not a preference but a file of its own, see [dev.patrickgold.florisboard.dictate.symbols.CustomSymbolsStore].
+         */
+        val customSymbolsEnabled = boolean(
+            key = "keyboard__custom_symbols_enabled",
+            default = false,
+        )
         val utilityKeyEnabled = boolean(
             key = "keyboard__utility_key_enabled",
             default = true,
@@ -1416,6 +1611,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         val spaceBarSwitchesToCharacters = boolean(
             key = "keyboard__space_bar_switches_to_characters",
             default = true,
+        )
+        // Enter as a hardware keyboard's Enter (KEYCODE_ENTER) wherever it would otherwise type a line break.
+        // A terminal runs its line only on that key and reads a typed "\n" as Ctrl+J. Off by default: an app
+        // with "Enter sends" for hardware keyboards would send on it. While on, the long-press entry of Enter
+        // types the line break instead (see KeyboardManager.handleEnter).
+        val enterSendsKeyPress = boolean(
+            key = "keyboard__enter_sends_key_press",
+            default = false,
         )
         val incognitoDisplayMode = enum(
             key = "keyboard__incognito_indicator",
@@ -1519,6 +1722,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             default = QuickActionArrangement.Default,
             serializer = QuickActionArrangement.Serializer,
         )
+        // Which action each Smartbar button runs when it is held (issue #385). Its own preference
+        // rather than a field on the arrangement above: a pairing moves nothing, so the arrangement's
+        // three lists — and everything that migrates them — stay exactly as they were.
+        val actionSecondActions = custom(
+            key = "smartbar__action_second_actions",
+            default = QuickActionSecondActions.Default,
+            serializer = QuickActionSecondActions.Serializer,
+        )
         val flipToggles = boolean(
             key = "smartbar__flip_toggles",
             default = false,
@@ -1601,17 +1812,40 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         // Build a personal vocabulary out of what is typed (issue #318): a word no dictionary knows is
         // remembered, offered from the second sighting and added to the personal dictionary at the third.
         //
-        // Off by default, and deliberately so. Every learned word is a word autocorrect eventually stops
-        // repairing, and a keyboard that starts keeping a record of what you write is a thing to be asked
-        // about rather than told. Nothing is learned in incognito, in password fields, or from anything
-        // that was not typed key by key — dictation and glide included.
+        // **On by default since issue #375.** It shipped off, on the reasoning that a keyboard which
+        // starts keeping a record of what you write is a thing to be asked about rather than told. What
+        // that produced instead was a core keyboard feature nobody found: it sits three screens deep, and
+        // a personal vocabulary that only switched-on users get is one most users never have. The record
+        // it keeps never leaves the device, it is listed word by word in settings with a delete next to
+        // each, and none of the never-learn rules move — nothing in incognito, in password fields, or
+        // from anything that was not typed key by key, dictation and glide included.
+        //
+        // No migration key is needed for the flip: JetPref only stores what was touched, so a user who
+        // switched this *off* keeps their stored `false`, and only those who never had an opinion get the
+        // new default. The release that carries this says so in its what's-new, with where to turn it off.
         val learnTypedWords = boolean(
             key = "suggestion__learn_typed_words",
+            default = true,
+        )
+        // Guard for the one-time switch of existing users onto word learning (the new default above).
+        //
+        // Same shape and same reasoning as `dictate__push_to_talk_default_migrated`: a keyboard already in
+        // use would otherwise keep a default nobody ever chose and go on behaving differently from every
+        // fresh install for as long as it exists — and this is the feature the whole personalisation story
+        // rests on, so "only new installs get it" is most of the feature not existing.
+        //
+        // It does write over a deliberate "off", and nothing can tell that apart from a default never
+        // touched. That is exactly why it belongs in the what's-new of the release that carries it: the
+        // switch is one tap away in Typing › User dictionaries, the learned words are listed word by word
+        // with a delete next to each, and the release has to say so plainly. Idempotent via this flag.
+        val learnTypedWordsDefaultMigrated = boolean(
+            key = "suggestion__learn_typed_words_default_migrated",
             default = false,
         )
         // On by default (issue #329), unlike the learning above: this one keeps no record, changes
-        // nothing on its own, and only ever appears when somebody has literally typed a sum and then an
-        // equals sign. Tapping it is the only way anything reaches the field.
+        // nothing on its own, and only ever appears on a sum somebody has literally typed — with an
+        // equals sign, or with an operator that cannot mean anything else (issue #440). Tapping it is the
+        // only way anything reaches the field.
         val mathSuggestions = boolean(
             key = "suggestion__math_suggestions",
             default = true,
@@ -1661,6 +1895,20 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             default = Color(0xFF30B7E6), // Dictate light blue
             serializer = ColorPreferenceSerializer,
         )
+        // What the high-contrast switch (#387) replaced, so turning it off puts the user's own themes
+        // back. The switch itself is not a preference: its state is read off dayThemeId/nightThemeId,
+        // so picking another theme by hand turns it off instead of leaving a stored "on" lying about
+        // the keyboard someone is looking at.
+        val themeIdBeforeHighContrastDay = custom(
+            key = "theme__day_theme_id_before_high_contrast",
+            default = extCoreTheme("floris_day"),
+            serializer = ExtensionComponentName.Serializer,
+        )
+        val themeIdBeforeHighContrastNight = custom(
+            key = "theme__night_theme_id_before_high_contrast",
+            default = extCoreTheme("floris_night"),
+            serializer = ExtensionComponentName.Serializer,
+        )
         val sunriseTime = localTime(
             key = "theme__sunrise_time",
             default = LocalTime(6, 0),
@@ -1685,6 +1933,9 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
 
     override fun migrate(entry: PreferenceMigrationEntry): PreferenceMigrationEntry {
         return when (entry.key) {
+
+            // The GIF switch that never switched anything; see Gif.enabled.
+            "gif__enabled" -> entry.reset()
 
             // Migrate media prefs to emoji prefs
             // Keep migration rule until: 0.6 dev cycle
@@ -1777,6 +2028,14 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
                         dynamicActions = newArrangement.dynamicActions.plus(QuickAction.InsertKey(TextKeyData.TOGGLE_RESIZE_MODE))
                     )
                 }
+                // The split keyboard (issue #362) is new, so an arrangement saved before it existed has
+                // no entry for it and would never show it — the action list is the saved one, not the
+                // default one.
+                if (QuickAction.InsertKey(TextKeyData.SPLIT_LAYOUT) !in newArrangement) {
+                    newArrangement = newArrangement.copy(
+                        dynamicActions = newArrangement.dynamicActions.plus(QuickAction.InsertKey(TextKeyData.SPLIT_LAYOUT))
+                    )
+                }
                 val json = QuickActionJsonConfig.encodeToString(newArrangement.distinct())
                 entry.transform(rawValue = json)
             }
@@ -1848,6 +2107,43 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
                     entry.reset()
                 } else {
                     entry.keepAsIs()
+                }
+            }
+
+            // The floating button's "Show with Dictate keyboard" switch became one of three entries of
+            // floatingButtonShowWhen (issue #439). Runs on load and on a backup import alike.
+            "dictate__floating_button_show_with_dictate_keyboard" -> {
+                entry.transform(
+                    type = PreferenceType.string(),
+                    key = "dictate__floating_button_show_when",
+                    rawValue = DictateFloatingButtonShowWhen.fromShowWithDictateKeyboard(entry.rawValue).name,
+                )
+            }
+
+            // The floating button's own "Vibrate on tap" switch is gone: a tap on it now buzzes when the
+            // keyboard's key presses do (Sounds & Vibration), the way the keyboard's microphone always has.
+            // Nothing reads the old value any more, so it is dropped rather than carried along.
+            "dictate__floating_button_haptic" -> entry.reset()
+
+            // The floating button's Smartbar spotlight is gone (2026-11-05): since 4.2.0 it came back with
+            // every feature release to exactly the people who had already waved it away, and the setup
+            // wizard introduces the button to new users anyway.
+            "dictate__floating_button_spotlight_version" -> entry.reset()
+            // Its "New" badge in the Dictate settings went the same day, and with it the flag that cleared it.
+            "dictate__floating_button_hint_seen" -> entry.reset()
+
+            // The offline-fallback switch became one choice of the transcription fallback (issue #455):
+            // switched on, it meant the on-device engine; switched off, nothing at all. Runs on load and on
+            // a backup import alike.
+            "dictate__local_fallback_enabled" -> {
+                if (entry.rawValue == "true") {
+                    entry.transform(
+                        type = PreferenceType.string(),
+                        key = "dictate__transcription_fallback",
+                        rawValue = ProviderRegistry.LOCAL.id,
+                    )
+                } else {
+                    entry.reset()
                 }
             }
 

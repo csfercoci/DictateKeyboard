@@ -11,6 +11,11 @@
 package dev.patrickgold.florisboard.dictate.provider
 
 import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.PortUnreachableException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 /**
  * Normalised error for all provider calls. The [kind] lets the UI show the right message/action
@@ -48,6 +53,15 @@ class DictateApiException(
          */
         TEXT_SIZE_LIMIT,
         FORMAT_NOT_SUPPORTED,
+
+        /**
+         * The key is fine, but the model is not one it may use: an OpenAI project that allows only some
+         * models answers `403 model_not_found`, "Project … does not have access to model …", and a model
+         * that does not exist (any more) gets the same code with a 404 (both asked of the endpoint,
+         * 2026-11-02). As a 403 it used to read "Check your API key", which sent the user to the one
+         * setting that was right; the remedy is another model, or allowing this one in the project.
+         */
+        MODEL_UNAVAILABLE,
         TIMEOUT,
         NETWORK,
         SERVER_ERROR,
@@ -58,7 +72,67 @@ class DictateApiException(
             get() = this == TIMEOUT || this == NETWORK || this == SERVER_ERROR || this == UNKNOWN
     }
 
+    /**
+     * Whether sending this very request again could plausibly succeed — [Kind.isRetryable], minus the
+     * answers that were a refusal.
+     *
+     * A 4xx means the provider read the request and said no: a model it has shut down, one it does not
+     * serve on this endpoint, a parameter it does not take. The same bytes get the same no. Those land in
+     * [Kind.UNKNOWN] whenever their wording matches none of the keywords in [fromHttp], and UNKNOWN is
+     * retryable — so each one was sent four times with three-second pauses between, ten seconds of silence
+     * per rewording step before the error the first answer already held (#416). 408 and 425 are the two
+     * 4xx that ask to be sent again, and stay retryable.
+     */
+    val isRetryable: Boolean
+        get() = kind.isRetryable && (httpStatus == null || httpStatus !in 400..499 || httpStatus in RETRYABLE_4XX)
+
+    /**
+     * Whether no connection to the provider could be made at all: the name did not resolve, nothing
+     * listened on the port, there was no route, or the connection attempt timed out (#455).
+     *
+     * Narrower than [Kind.NETWORK] and [Kind.TIMEOUT] on purpose. Those also cover a connection that broke
+     * halfway through the upload and a server that took too long to answer, and in both of those the
+     * provider has already got the audio. Handing it to another provider then would be the "switch after
+     * N seconds" that #391 declined: the same dictation paid for twice, and a slow answer thrown away. A
+     * server that was never reached has seen nothing, so passing the recording on costs nothing.
+     *
+     * A connection timeout and a read timeout are the same exception type; only the message tells them
+     * apart. Android words a connect timeout "failed to connect to … after N ms", the JVM "Connect timed
+     * out", while a read timeout says "timeout" or "Read timed out".
+     */
+    val isConnectFailure: Boolean
+        get() = httpStatus == null && generateSequence(cause) { it.cause }.take(MAX_CAUSE_DEPTH).any(::isUnreachable)
+
+    /**
+     * The provider refused the model because it has switched it off, not because this key may not use it
+     * (#503). Both are [Kind.MODEL_UNAVAILABLE], since the remedy is the same setting, but the first deserves
+     * a sentence that says so: someone who has used the same model for a year reads "not available for this
+     * key" as a broken key. The words, asked of the endpoints on 2026-12-02: OpenAI "The model `gpt-4.1-nano`
+     * has been deprecated", Gemini "This model models/gemini-2.0-flash is no longer available" (and "… no longer
+     * available to new users", the answer a key without earlier use of the model gets).
+     */
+    val isModelRetired: Boolean
+        get() = kind == Kind.MODEL_UNAVAILABLE && message.orEmpty().lowercase().let {
+            it.contains(RETIRED_GEMINI) || it.contains(RETIRED_OPENAI)
+        }
+
     companion object {
+        private const val RETIRED_GEMINI = "no longer available"
+        private const val RETIRED_OPENAI = "has been deprecated"
+
+        private const val MAX_CAUSE_DEPTH = 8
+
+        private fun isUnreachable(t: Throwable): Boolean = when (t) {
+            is UnknownHostException, is ConnectException, is NoRouteToHostException, is PortUnreachableException -> true
+            is SocketTimeoutException -> t.message.orEmpty().lowercase().let {
+                it.startsWith("failed to connect") || it.contains("connect timed out")
+            }
+            else -> false
+        }
+
+        /** Request Timeout and Too Early: the only client errors whose remedy is to send the request again. */
+        private val RETRYABLE_4XX = setOf(408, 425)
+
         /**
          * Classifies a non-2xx HTTP response into a [Kind]. Works across all OpenAI-compatible providers
          * by combining the HTTP status (the most reliable, standardized signal) with the machine-readable
@@ -74,6 +148,20 @@ class DictateApiException(
             // Search code + type + message together so any of the three can trigger a match.
             val hay = listOf(code, type, message).joinToString(" ") { it.orEmpty() }.lowercase()
             val kind = when {
+                // Before the key check: a project without access to a model answers 403 like a bad key.
+                hay.contains("model_not_found") || hay.contains("does not have access to model") ||
+                    (hay.contains("model") && hay.contains("does not exist")) ||
+                    // Gemini's 400 for a model this key cannot use as asked names the model, not the
+                    // request: "Thinking is not enabled for this model" (gemini-3.5-transcribe, #447).
+                    ((status == 400 || status == 404) && hay.contains("for this model")) ||
+                    // And its 404 for a model id it does not know, a typo included: "Model 'gemini-3.5-
+                    // transcribe-x' not found. Did you mean 'gemini-3.5-transcribe'?" (2026-11-02).
+                    (status == 404 && hay.contains("model") && hay.contains("not found")) ||
+                    // A model switched off (#503). Gemini's 404 says neither "not found" nor a code, and
+                    // fell through to the catch-all: "… is no longer available. Please update your code to use
+                    // models/gemini-3.8-flash" (2026-12-02).
+                    (hay.contains("model") && (hay.contains(RETIRED_GEMINI) || hay.contains(RETIRED_OPENAI))) ->
+                    Kind.MODEL_UNAVAILABLE
                 status == 401 || status == 403 ||
                     hay.contains("api key") || hay.contains("api_key") || hay.contains("invalid_api_key") ||
                     hay.contains("unauthorized") || hay.contains("authentication") -> Kind.INVALID_API_KEY
@@ -88,7 +176,9 @@ class DictateApiException(
                 hay.contains("input_too_long") || hay.contains("reword_truncated") -> Kind.TEXT_SIZE_LIMIT
                 status == 413 ||
                     hay.contains("audio duration") || hay.contains("content size limit") ||
-                    hay.contains("too large") || hay.contains("maximum context length") -> Kind.CONTENT_SIZE_LIMIT
+                    hay.contains("too large") || hay.contains("maximum context length") ||
+                    // Scaleway refuses an oversized upload with a 400, "Maximum file size exceeded" (#423).
+                    hay.contains("file size") -> Kind.CONTENT_SIZE_LIMIT
                 hay.contains("format") || hay.contains("unsupported") || hay.contains("decode") ||
                     hay.contains("could not process") -> Kind.FORMAT_NOT_SUPPORTED
                 status in 500..599 -> Kind.SERVER_ERROR

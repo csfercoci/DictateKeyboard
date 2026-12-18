@@ -46,10 +46,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceModel
-import dev.patrickgold.florisboard.dictate.DictateReasoningEffort
 import dev.patrickgold.jetpref.datastore.model.PreferenceData
+import dev.patrickgold.jetpref.datastore.model.PreferenceDataEvaluator
 import dev.patrickgold.jetpref.datastore.model.collectAsState
 import dev.patrickgold.florisboard.dictate.data.prompts.DictatePromptDefaults
+import dev.patrickgold.florisboard.dictate.provider.PromptReasoning
 import dev.patrickgold.jetpref.datastore.ui.ListPreferenceEntry
 import dev.patrickgold.jetpref.datastore.ui.Preference
 import dev.patrickgold.jetpref.datastore.ui.PreferenceUiScope
@@ -90,6 +91,12 @@ internal fun promptSelectionEntries(): List<ListPreferenceEntry<Int>> = listPref
  * because JetPref's `ListPreference` reserves its trailing slot for an optional switch and does not
  * expose it to callers.
  *
+ * With [customPref] given, the custom text is written *inside this dialog*: picking "custom" grows the
+ * dialog by a text area, and confirming saves the choice and the text together. It used to be a second
+ * settings row that appeared underneath — which meant the row said "custom" while the prompt itself was
+ * somewhere else, and picking the option left the user on a screen with nothing obviously to do next.
+ * Cancelling now also discards both halves, which two separate rows could never manage.
+ *
  * @param infoPromptText the built-in prompt revealed by the info button; for per-language prompts the
  *  caller passes the resolved text for the active language.
  */
@@ -102,6 +109,8 @@ internal fun PreferenceUiScope<FlorisPreferenceModel>.PromptSelectionPreference(
     infoTitle: String,
     infoDescription: String,
     infoPromptText: String,
+    customPref: PreferenceData<String>? = null,
+    customPlaceholder: String = "",
 ) {
     val scope = rememberCoroutineScope()
     val value by pref.collectAsState()
@@ -126,12 +135,18 @@ internal fun PreferenceUiScope<FlorisPreferenceModel>.PromptSelectionPreference(
 
     if (selectionDialogOpen) {
         var tmpValue by remember(value) { mutableStateOf(value) }
+        // Read once as the dialog opens rather than collected: this is a draft the user is editing, and
+        // it must not be overwritten by the store underneath it.
+        var tmpCustom by remember { mutableStateOf(customPref?.get().orEmpty()) }
         JetPrefAlertDialog(
             scrollModifier = florisDialogScroll(),
             title = title,
             confirmLabel = stringRes(R.string.action__ok),
             onConfirm = {
-                scope.launch { pref.set(tmpValue) }
+                scope.launch {
+                    pref.set(tmpValue)
+                    customPref?.set(tmpCustom.trim())
+                }
                 selectionDialogOpen = false
             },
             dismissLabel = stringRes(R.string.action__cancel),
@@ -158,6 +173,21 @@ internal fun PreferenceUiScope<FlorisPreferenceModel>.PromptSelectionPreference(
                         Text(text = entry.label)
                     }
                 }
+                if (customPref != null && tmpValue == DictatePromptDefaults.SELECTION_CUSTOM) {
+                    OutlinedTextField(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            // Room for a real prompt, and capped so a long one scrolls inside the field
+                            // instead of pushing the radio buttons off the top (issue #149).
+                            .heightIn(min = 160.dp, max = 280.dp),
+                        value = tmpCustom,
+                        onValueChange = { tmpCustom = it },
+                        singleLine = false,
+                        placeholder = { Text(customPlaceholder) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    )
+                }
             }
         }
     }
@@ -181,33 +211,78 @@ internal fun PreferenceUiScope<FlorisPreferenceModel>.PromptSelectionPreference(
     }
 }
 
+/** What a set secret shows in its row: always the same, whatever the secret's length. */
+private const val SECRET_MASK = "••••••••"
+
 /**
  * A [Preference] row that edits a string preference through a text dialog. Shared across the Dictate
- * settings screens (API key, model, base URL, custom prompts). Secret fields are masked while typing;
- * pass [multiline] for longer free-text values such as custom prompts.
+ * settings screens (API key, model, base URL, custom prompts). Secret fields are masked while typing and
+ * in the row's summary; pass [multiline] for longer free-text values such as custom prompts.
+ *
+ * [keyboardType] overrides the default the flags pick — the default suits the addresses and model ids
+ * this row was written for, and a value that is ordinary prose (a spoken trigger word) needs a normal
+ * text keyboard with a space bar instead.
+ *
+ * [infoText] adds the same trailing "i" button [PromptSelectionPreference] has, for a setting whose
+ * value says nothing about what it does: the row shows the word, the info box says what saying it
+ * brings about.
  */
 @Composable
 internal fun PreferenceUiScope<FlorisPreferenceModel>.TextInputPreference(
     pref: PreferenceData<String>,
     title: String,
+    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     placeholder: String = "",
     isSecret: Boolean = false,
     multiline: Boolean = false,
+    keyboardType: KeyboardType? = null,
+    enabledIf: PreferenceDataEvaluator = { true },
+    infoTitle: String? = null,
+    infoText: String? = null,
     notSetSummary: String = stringRes(R.string.dictate__value_not_set),
-    summaryProvider: (String) -> String = { it.ifBlank { notSetSummary } },
+    // A secret is masked in the row as well as in the dialog: the proxy password stood under its title in
+    // plain text, on a screen anyone looking over a shoulder or at a screenshot could read. A fixed mask,
+    // so the row does not give away the length either.
+    summaryProvider: (String) -> String = { if (it.isBlank()) notSetSummary else if (isSecret) SECRET_MASK else it },
 ) {
     val value by pref.collectAsState()
     val scope = rememberCoroutineScope()
     var dialogOpen by remember { mutableStateOf(false) }
+    var infoDialogOpen by remember { mutableStateOf(false) }
     val summary = summaryProvider(value)
 
     Preference(
+        modifier = modifier,
         icon = icon,
         title = title,
         summary = summary,
+        enabledIf = enabledIf,
+        trailing = if (infoText != null) {
+            {
+                IconButton(onClick = { infoDialogOpen = true }) {
+                    Icon(imageVector = Icons.Outlined.Info, contentDescription = infoTitle ?: title)
+                }
+            }
+        } else {
+            null
+        },
         onClick = { dialogOpen = true },
     )
+
+    if (infoDialogOpen && infoText != null) {
+        JetPrefAlertDialog(
+            scrollModifier = florisDialogScroll(),
+            title = infoTitle ?: title,
+            confirmLabel = stringRes(R.string.action__ok),
+            onConfirm = { infoDialogOpen = false },
+            onDismiss = { infoDialogOpen = false },
+        ) {
+            SelectionContainer {
+                Text(text = infoText)
+            }
+        }
+    }
 
     if (dialogOpen) {
         var text by remember(value) { mutableStateOf(value) }
@@ -234,7 +309,7 @@ internal fun PreferenceUiScope<FlorisPreferenceModel>.TextInputPreference(
                 placeholder = { Text(placeholder) },
                 visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = when {
+                    keyboardType = keyboardType ?: when {
                         isSecret -> KeyboardType.Password
                         multiline -> KeyboardType.Text
                         else -> KeyboardType.Uri
@@ -246,35 +321,25 @@ internal fun PreferenceUiScope<FlorisPreferenceModel>.TextInputPreference(
 }
 
 /**
- * A radio-button picker dialog for [DictateReasoningEffort] with an inline text field for the CUSTOM
- * value (issue #186). Shared by the global rewording setting and the per-prompt override. When
- * [includeUseGlobal] is set, a leading "use the global setting" option (value null) is offered.
+ * A radio-button dialog titled "Reasoning effort" that picks one of [options], each shown by [label]. Shared by
+ * an account's reasoning settings (the model's own words) and a prompt's level. The transcription field's
+ * longer label is not its title: a dialog title is one line, and it ran out of room in English (#477).
  */
 @Composable
-internal fun ReasoningEffortDialog(
-    initialEffort: DictateReasoningEffort?,
-    initialCustom: String,
-    includeUseGlobal: Boolean,
-    onConfirm: (effort: DictateReasoningEffort?, custom: String) -> Unit,
+internal fun <T> ReasoningChoiceDialog(
+    options: List<T>,
+    initial: T,
+    label: @Composable (T) -> String,
+    onConfirm: (T) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selected by remember { mutableStateOf(initialEffort) }
-    var custom by remember { mutableStateOf(initialCustom) }
-    val options = buildList {
-        if (includeUseGlobal) add(null)
-        add(DictateReasoningEffort.OFF)
-        add(DictateReasoningEffort.MINIMAL)
-        add(DictateReasoningEffort.LOW)
-        add(DictateReasoningEffort.MEDIUM)
-        add(DictateReasoningEffort.HIGH)
-        add(DictateReasoningEffort.CUSTOM)
-    }
+    var selected by remember { mutableStateOf(initial) }
     JetPrefAlertDialog(
         scrollModifier = florisDialogScroll(),
         title = stringRes(R.string.dictate__reasoning_effort_title),
         confirmLabel = stringRes(R.string.action__apply),
         dismissLabel = stringRes(R.string.action__cancel),
-        onConfirm = { onConfirm(selected, custom.trim()) },
+        onConfirm = { onConfirm(selected) },
         onDismiss = onDismiss,
     ) {
         Column {
@@ -287,36 +352,39 @@ internal fun ReasoningEffortDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = selected == option, onClick = { selected = option })
-                    Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
-                        Text(reasoningEffortDialogLabel(option))
-                        if (option == DictateReasoningEffort.CUSTOM && selected == DictateReasoningEffort.CUSTOM) {
-                            OutlinedTextField(
-                                value = custom,
-                                onValueChange = { custom = it },
-                                singleLine = true,
-                                placeholder = { Text("minimal") },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp, bottom = 4.dp),
-                            )
-                        }
-                    }
+                    Text(label(option), modifier = Modifier.weight(1f).padding(start = 4.dp))
                 }
             }
         }
     }
 }
 
+/**
+ * A provider's reasoning word as the settings show it: the common ones translated, any other as the provider
+ * writes it. Blank is the account's default, [appDefault] when the app sends one of its own for the model.
+ */
 @Composable
-private fun reasoningEffortDialogLabel(effort: DictateReasoningEffort?): String = stringRes(
-    when (effort) {
-        null -> R.string.dictate__prompt_reasoning_default
-        DictateReasoningEffort.OFF -> R.string.dictate__reasoning_effort_off
-        DictateReasoningEffort.MINIMAL -> R.string.dictate__reasoning_effort_minimal
-        DictateReasoningEffort.LOW -> R.string.dictate__reasoning_effort_low
-        DictateReasoningEffort.MEDIUM -> R.string.dictate__reasoning_effort_medium
-        DictateReasoningEffort.HIGH -> R.string.dictate__reasoning_effort_high
-        DictateReasoningEffort.CUSTOM -> R.string.dictate__reasoning_effort_custom
+internal fun reasoningWordLabel(word: String, appDefault: String? = null): String = when (word.trim()) {
+    "" -> appDefault?.let { stringRes(R.string.dictate__reasoning_effort_app_default, "name" to reasoningWordLabel(it)) }
+        ?: stringRes(R.string.dictate__reasoning_effort_off)
+    "none" -> stringRes(R.string.dictate__reasoning_effort_none)
+    "minimal" -> stringRes(R.string.dictate__reasoning_effort_minimal)
+    "low" -> stringRes(R.string.dictate__reasoning_effort_low)
+    "medium" -> stringRes(R.string.dictate__reasoning_effort_medium)
+    "high" -> stringRes(R.string.dictate__reasoning_effort_high)
+    "xhigh" -> stringRes(R.string.dictate__reasoning_effort_xhigh)
+    "max" -> stringRes(R.string.dictate__reasoning_effort_max)
+    else -> word.trim()
+}
+
+/** A prompt's reasoning level as the prompt editor shows it. */
+@Composable
+internal fun promptReasoningLabel(level: PromptReasoning): String = stringRes(
+    when (level) {
+        PromptReasoning.ACCOUNT -> R.string.dictate__prompt_reasoning_default
+        PromptReasoning.NONE -> R.string.dictate__reasoning_effort_none
+        PromptReasoning.LITTLE -> R.string.dictate__prompt_reasoning_little
+        PromptReasoning.MUCH -> R.string.dictate__prompt_reasoning_much
     },
 )
 

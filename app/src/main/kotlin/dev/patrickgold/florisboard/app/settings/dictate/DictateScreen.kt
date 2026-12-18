@@ -10,12 +10,10 @@
 
 package dev.patrickgold.florisboard.app.settings.dictate
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Adjust
 import androidx.compose.material.icons.filled.GraphicEq
@@ -44,14 +42,14 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.automirrored.filled.ShortText
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.ModelTraining
@@ -77,7 +75,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -172,19 +169,12 @@ fun DictateScreen() = FlorisScreen {
             onClick = { importPicker.launch(TranscribeShareActivity.MIME_TYPES) },
         )
 
-        // Dictation layout: its own category (issue #199) — the classic keyboard-less layout toggle
-        // today, with more layout options to follow. Kept out of Output (it changes the whole keyboard,
-        // not how text is inserted) and given top-level prominence here.
-        Preference(
-            icon = Icons.Default.Dialpad,
-            modifier = Modifier.settingsSearchAnchor("dictate__layout_title"),
-            title = stringRes(R.string.dictate__layout_title),
-            summary = stringRes(R.string.dictate__layout_menu_summary),
-            onClick = { navController.navigate(Routes.Settings.DictateLayout) },
-        )
-
         // Hub: each row opens a dedicated sub-screen (issue #153), keeping this landing page short and
         // scannable instead of one long list of every setting.
+        //
+        // Who dictates and in which language comes first: those two are what somebody sets up once and
+        // then changes when something is wrong, while the layout is a matter of taste that most people
+        // never touch.
         Preference(
             icon = Icons.Default.Cloud,
             modifier = Modifier.settingsSearchAnchor("dictate__providers_title"),
@@ -214,6 +204,17 @@ fun DictateScreen() = FlorisScreen {
             title = stringRes(R.string.dictate__languages_title),
             summary = languagesSummary,
             onClick = { navController.navigate(Routes.Settings.DictateLanguages) },
+        )
+
+        // Dictation layout: its own category (issue #199) — the classic keyboard-less layout toggle
+        // today, with more layout options to follow. Kept out of Output, because it changes the whole
+        // keyboard rather than how text is inserted.
+        Preference(
+            icon = Icons.Default.Dialpad,
+            modifier = Modifier.settingsSearchAnchor("dictate__layout_title"),
+            title = stringRes(R.string.dictate__layout_title),
+            summary = stringRes(R.string.dictate__layout_menu_summary),
+            onClick = { navController.navigate(Routes.Settings.DictateLayout) },
         )
 
         Preference(
@@ -251,19 +252,13 @@ fun DictateScreen() = FlorisScreen {
             onClick = { navController.navigate(Routes.Settings.DictateOutput) },
         )
 
-        // Floating button keeps its own screen and the "New" badge until first opened (issue #88).
-        val floatingHintSeen by prefs.dictate.floatingButtonHintSeen.collectAsState()
+        // The floating button keeps its own screen (issue #88).
         Preference(
             icon = Icons.Default.Adjust,
             modifier = Modifier.settingsSearchAnchor("dictate__floating_button_enable_title"),
             title = stringRes(R.string.dictate__floating_button_enable_title),
             summary = stringRes(R.string.dictate__floating_button_enable_summary),
             onClick = { navController.navigate(Routes.Settings.DictateFloatingButton) },
-            trailing = if (!floatingHintSeen) {
-                { NewBadge() }
-            } else {
-                null
-            },
         )
 
         Preference(
@@ -290,7 +285,6 @@ fun DictateFormattingScreen() = FlorisScreen {
 
     content {
         val navController = LocalNavController.current
-        val styleSelection by prefs.dictate.stylePromptSelection.collectAsState()
         val activeLang by prefs.dictate.activeInputLanguage.collectAsState()
         PromptSelectionPreference(
             pref = prefs.dictate.stylePromptSelection,
@@ -303,24 +297,11 @@ fun DictateFormattingScreen() = FlorisScreen {
             // rather than an English one, and the info box should say so instead of showing nothing.
             infoPromptText = DictatePromptDefaults.punctuationPromptFor(activeLang)
                 ?: stringRes(R.string.dictate__style_prompt_info_none),
+            customPref = prefs.dictate.stylePromptCustom,
+            customPlaceholder = stringRes(R.string.dictate__style_prompt_custom_placeholder),
         )
-        if (styleSelection == DictatePromptDefaults.SELECTION_CUSTOM) {
-            TextInputPreference(
-                pref = prefs.dictate.stylePromptCustom,
-                icon = Icons.Default.Edit,
-                title = stringRes(R.string.dictate__style_prompt_custom_title),
-                placeholder = stringRes(R.string.dictate__style_prompt_custom_placeholder),
-                multiline = true,
-            )
-        }
-        TextInputPreference(
-            pref = prefs.dictate.customWords,
-            icon = Icons.Default.MenuBook,
-            title = stringRes(R.string.dictate__custom_words_title),
-            placeholder = stringRes(R.string.dictate__custom_words_placeholder),
-            multiline = true,
-            notSetSummary = stringRes(R.string.dictate__custom_words_summary_empty),
-        )
+        // The editor, what the list costs on every request, and the file import/export (issue #389).
+        CustomWordsSection(prefs.dictate.customWords)
         Preference(
             icon = Icons.Default.SwapHoriz,
             modifier = Modifier.settingsSearchAnchor("dictate__mappings_title"),
@@ -450,6 +431,11 @@ fun DictateRecordingScreen() = FlorisScreen {
                     label = stringRes(R.string.dictate__recording_animation_level_label),
                     description = stringRes(R.string.dictate__recording_animation_level_description),
                 )
+                entry(
+                    key = DictateRecordingAnimation.WAVE,
+                    label = stringRes(R.string.dictate__recording_animation_wave_label),
+                    description = stringRes(R.string.dictate__recording_animation_wave_description),
+                )
             },
         )
         SwitchPreference(
@@ -571,6 +557,20 @@ fun DictateOutputScreen() = FlorisScreen {
             stepIncrement = 5,
         )
         SwitchPreference(
+            prefs.dictate.dropFinalFullStop,
+            icon = Icons.AutoMirrored.Filled.ShortText,
+            modifier = Modifier.settingsSearchAnchor("dictate__drop_final_full_stop_title"),
+            title = stringRes(R.string.dictate__drop_final_full_stop_title),
+            summary = stringRes(R.string.dictate__drop_final_full_stop_summary),
+        )
+        SwitchPreference(
+            prefs.dictate.seamCase,
+            icon = Icons.Default.TextFields,
+            modifier = Modifier.settingsSearchAnchor("dictate__seam_case_title"),
+            title = stringRes(R.string.dictate__seam_case_title),
+            summary = stringRes(R.string.dictate__seam_case_summary),
+        )
+        SwitchPreference(
             prefs.dictate.resendButton,
             icon = Icons.Default.Replay,
             modifier = Modifier.settingsSearchAnchor("dictate__resend_button_title"),
@@ -658,23 +658,6 @@ fun DictateLayoutScreen() = FlorisScreen {
 private fun providerDisplayName(id: String, accounts: ProviderAccounts): String {
     ProviderRegistry.byId(id)?.let { return it.displayName }
     return accounts[id]?.displayName?.takeIf { it.isNotBlank() } ?: id
-}
-
-/** A small accent "New" pill used to point users at a recently added settings entry. */
-@Composable
-private fun NewBadge() {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(MaterialTheme.colorScheme.primary)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = stringRes(R.string.dictate__floating_button_badge_new),
-            color = MaterialTheme.colorScheme.onPrimary,
-            style = MaterialTheme.typography.labelSmall,
-        )
-    }
 }
 
 /**

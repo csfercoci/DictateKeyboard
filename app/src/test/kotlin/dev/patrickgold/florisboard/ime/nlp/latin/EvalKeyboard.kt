@@ -41,8 +41,8 @@ internal object EvalKeyboard {
     /** The dictionary frequency a correction needs before it may be auto-committed. */
     const val MIN_FREQ = AutoCommitGate.MIN_FREQ
 
-    /** How many words the beam returns before scoring, mirroring `BEAM_CANDIDATES`. */
-    const val BEAM_CANDIDATES = 12
+    /** How many words the beam returns before scoring — the provider's own number, not a copy. */
+    const val BEAM_CANDIDATES = CorrectionReaders.BEAM_CANDIDATES
 
     val layout: KeyProximityInfo.Layout = run {
         val codes = ArrayList<Int>()
@@ -90,9 +90,29 @@ internal object EvalKeyboard {
         error("could not locate ime/dict/$name — run from the repository or the app module")
     }
 
-    /** `{"word": 231, …}` into a map. Hand-parsed to keep the test off the serialization runtime. */
+    /**
+     * A bundled `<lang>.json` as a word→frequency map — English keyed in lowercase, the way the keyboard
+     * looks a word up (LatinLanguageProvider's LowerIndex).
+     *
+     * en.json writes names with their capital since #476, and read as stored those fell out of every
+     * vocabulary built from [typeable] words: `pete` and 6 120 others the app still types, which broke the
+     * auto-commit gate's harm figures. Lowercased, it is exactly the list these evaluations were calibrated
+     * on. de.json is read as stored, as it always was: lowercasing its nouns would put `haus` into the
+     * populations of typed foreign words, which none of the thresholds was measured against.
+     */
     fun readDict(name: String): Map<String, Int> {
-        val text = dictFile(name).readText()
+        val stored = parseDict(dictFile(name).readText())
+        if (name != "en.json") return stored
+        return HashMap<String, Int>(stored.size).also { out ->
+            for ((word, f) in stored) {
+                val key = word.lowercase()
+                if ((out[key] ?: -1) < f) out[key] = f
+            }
+        }
+    }
+
+    /** The word→frequency map in a `<lang>.json`, for a file that is not a bundled asset. */
+    fun parseDict(text: String): Map<String, Int> {
         val out = HashMap<String, Int>(70_000)
         var i = 0
         while (i < text.length) {

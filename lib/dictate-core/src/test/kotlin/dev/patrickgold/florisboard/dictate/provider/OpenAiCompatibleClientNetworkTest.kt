@@ -13,6 +13,9 @@ package dev.patrickgold.florisboard.dictate.provider
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.inspectors.forAll
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotContain
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -20,6 +23,16 @@ import io.kotest.matchers.string.shouldStartWith
 import okhttp3.Dns
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
 import kotlin.io.path.createTempFile
 
 class OpenAiCompatibleClientNetworkTest : FunSpec({
@@ -388,6 +401,47 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
         }
     }
 
+    test("a project that may not use the model is told so, not to check its key") {
+        // OpenAI's own answers, asked of the endpoint on 2026-11-02 (project id shortened): a project with a
+        // model allow-list, and a model that does not exist.
+        val answers = listOf(
+            403 to """{"error":{"message":"Project `proj_x` does not have access to model `gpt-6-luna`",""" +
+                """"type":"invalid_request_error","param":null,"code":"model_not_found"}}""",
+            404 to """{"error":{"message":"The model `no-such-model` does not exist or you do not have access to it.",""" +
+                """"type":"invalid_request_error","param":null,"code":"model_not_found"}}""",
+        )
+        for ((status, body) in answers) {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(status).setBody(body))
+                val client = OpenAiCompatibleClient(
+                    ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+                )
+
+                val error = shouldThrow<DictateApiException> {
+                    client.complete(ChatRequest.ofUser("gpt-6-luna", "Fix my typos"))
+                }
+                error.kind shouldBe DictateApiException.Kind.MODEL_UNAVAILABLE
+                error.kind.isRetryable shouldBe false
+            }
+        }
+    }
+
+    test("a rejected key is still a key problem") {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(401).setBody(
+                    """{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error",""" +
+                        """"code":"invalid_api_key"}}""",
+                ),
+            )
+            val client = OpenAiCompatibleClient(ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "x"))
+
+            shouldThrow<DictateApiException> {
+                client.complete(ChatRequest.ofUser("gpt-6-luna", "Fix my typos"))
+            }.kind shouldBe DictateApiException.Kind.INVALID_API_KEY
+        }
+    }
+
     test("Deepgram offers only models the file endpoint can serve") {
         MockWebServer().use { server ->
             server.enqueue(
@@ -413,6 +467,23 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
             // its endpoints is kept, so a changed catalog leaves the user with a list rather than none.
             client.listModels().map { it.id } shouldBe listOf("nova-3", "whisper-large")
             server.takeRequest().getHeader("Authorization") shouldBe "Token test"
+        }
+    }
+
+    // Together's /models, shortened from the live answer of 2026-11-03: an array, no `data` around it.
+    test("a model list sent as a bare array is read like one wrapped in data") {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """[{"id":"openai/gpt-oss-120b","object":"model","type":"chat","running":false},""" +
+                        """{"id":"deepseek-ai/DeepSeek-V4.1-Flash","object":"model","type":"chat"}]""",
+                ),
+            )
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+            )
+
+            client.listModels().map { it.id } shouldBe listOf("deepseek-ai/DeepSeek-V4.1-Flash", "openai/gpt-oss-120b")
         }
     }
 
@@ -521,6 +592,280 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
         }
     }
 
+    // Issue #416: a refusal whose wording matches no keyword is UNKNOWN, and UNKNOWN used to be retried —
+    // three more sends, three seconds apart, before the error the first answer already held. The body is
+    // the shape of such a refusal, not a recorded one. The queued answer behind it is what a retry would
+    // have received, so a regression shows up as a success rather than as a hang.
+    test("a refused request is named at once, not sent four times") {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(400).setBody(
+                    """{"error":{"message":"The model `llama-3.1-8b-instant` has been decommissioned and """ +
+                        """is no longer supported.","type":"invalid_request_error","code":"model_decommissioned"}}""",
+                ),
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Hallo."}}]}"""),
+            )
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+            )
+
+            val error = shouldThrow<DictateApiException> {
+                client.complete(ChatRequest.ofUser("llama-3.1-8b-instant", "Fix my typos"))
+            }
+
+            error.kind shouldBe DictateApiException.Kind.UNKNOWN
+            error.message.orEmpty() shouldContain "decommissioned"
+            server.requestCount shouldBe 1
+        }
+    }
+
+    // The reasoning-effort fallback sat behind the same retries: a model that will not take the field was
+    // asked four times *with* it before anything asked without it (#416).
+    test("a model that will not take reasoning_effort is asked again without it straight away") {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(400).setBody(
+                    """{"error":{"message":"`reasoning_effort` is not supported with this model",""" +
+                        """"type":"invalid_request_error"}}""",
+                ),
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Hallo."}}]}"""),
+            )
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+            )
+
+            val result = client.complete(
+                ChatRequest.ofUser("some/non-thinker", "Fix my typos", reasoningEffort = "minimal"),
+            )
+
+            result.text shouldBe "Hallo."
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"minimal\""
+            server.takeRequest().body.readUtf8() shouldNotContain "reasoning_effort"
+            server.requestCount shouldBe 2
+        }
+    }
+
+    // The refusals below are OpenAI's own, verbatim, from 2026-10-16. Leaving the field out after them gave
+    // the model its default, medium — the opposite of the least thinking that "minimal" asked for.
+    fun refusal(value: String, supported: String) = MockResponse().setResponseCode(400).setBody(
+        """{"error":{"message":"Unsupported value: 'reasoning_effort' does not support '$value' with this """ +
+            """model. Supported values are: $supported.","type":"invalid_request_error",""" +
+            """"param":"reasoning_effort","code":"unsupported_value"}}""",
+    )
+
+    test("a refused effort is asked again at the nearest one the provider names, and from then on at once") {
+        MockWebServer().use { server ->
+            server.enqueue(refusal("minimal", "'none', 'low', 'medium', 'high', and 'xhigh'"))
+            repeat(2) {
+                server.enqueue(
+                    MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Hi."}}]}"""),
+                )
+            }
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+            )
+            val request = ChatRequest.ofUser("gpt-6-luna", "Fix my typos", reasoningEffort = "minimal")
+
+            client.complete(request).text shouldBe "Hi."
+            client.complete(request).text shouldBe "Hi."
+
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"minimal\""
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"none\""
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"none\""
+            server.requestCount shouldBe 3
+        }
+    }
+
+    test("a refused none goes up to the lowest effort the model takes") {
+        MockWebServer().use { server ->
+            server.enqueue(refusal("none", "'low', 'medium', 'high', and 'xhigh'"))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Hi."}}]}"""),
+            )
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+            )
+
+            client.complete(ChatRequest.ofUser("gpt-6.2-sol", "Fix my typos", reasoningEffort = "none"))
+                .text shouldBe "Hi."
+
+            server.takeRequest()
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"low\""
+        }
+    }
+
+    // Gemini's answer to "none" on gemini-3.5-flash-lite, verbatim from 2026-11-03: an array, and not a word
+    // about the field. Low, minimal and high go through on the same model.
+    val bareInvalidArgument = MockResponse().setResponseCode(400).setBody(
+        """[{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}]""",
+    )
+
+    test("a bare 400 is asked once more without the effort, and that is kept when it answers") {
+        MockWebServer().use { server ->
+            server.enqueue(bareInvalidArgument)
+            repeat(2) {
+                server.enqueue(
+                    MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Hi."}}]}"""),
+                )
+            }
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1beta/openai/").toString(), apiKey = "test"),
+            )
+            val request = ChatRequest.ofUser("gemini-3.5-flash-lite", "Fix my typos", reasoningEffort = "none")
+
+            client.complete(request).text shouldBe "Hi."
+            client.complete(request).text shouldBe "Hi."
+
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"none\""
+            server.takeRequest().body.readUtf8() shouldNotContain "reasoning_effort"
+            server.takeRequest().body.readUtf8() shouldNotContain "reasoning_effort"
+            server.requestCount shouldBe 3
+        }
+    }
+
+    // Mistral at "high", the shape asked of the endpoint on 2026-11-04 (thinking text shortened).
+    fun mistralParts(text: String?) = MockResponse().setResponseCode(200).setBody(
+        """{"choices":[{"finish_reason":"${if (text == null) "length" else "stop"}","message":{"role":"assistant",""" +
+            """"content":[{"type":"thinking","thinking":[{"type":"text","text":"The user wants"}],"closed":true}""" +
+            (if (text == null) "" else """,{"type":"text","text":"$text"}""") + "]}}]}",
+    )
+
+    test("an answer sent as parts is read from its text parts, without the thinking") {
+        MockWebServer().use { server ->
+            server.enqueue(mistralParts("This is a test."))
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+            )
+
+            client.complete(ChatRequest.ofUser("mistral-small-latest", "Fix: this are a test.", reasoningEffort = "high"))
+                .text shouldBe "This is a test."
+        }
+    }
+
+    test("parts that hold nothing but thinking count as an answer thought away") {
+        MockWebServer().use { server ->
+            server.enqueue(mistralParts(null))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Hi."}}]}"""))
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
+            )
+
+            client.complete(ChatRequest.ofUser("mistral-small-latest", "Fix my typos", reasoningEffort = "high"))
+                .text shouldBe "Hi."
+            server.takeRequest()
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"low\""
+        }
+    }
+
+    test("a bare 400 that the effort did not cause reaches the user as it was, and nothing is kept") {
+        MockWebServer().use { server ->
+            server.enqueue(bareInvalidArgument)
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"Second refusal"}}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Hi."}}]}"""))
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(baseUrl = server.url("/v1beta/openai/").toString(), apiKey = "test"),
+            )
+            val request = ChatRequest.ofUser("gemini-3.6-flash", "Fix my typos", reasoningEffort = "low")
+
+            val e = shouldThrow<DictateApiException> { client.complete(request) }
+            e.message shouldContain "Request contains an invalid argument."
+            client.complete(request).text shouldBe "Hi."
+
+            server.takeRequest()
+            server.takeRequest()
+            server.takeRequest().body.readUtf8() shouldContain "\"reasoning_effort\":\"low\""
+        }
+    }
+
+    test("the nearest supported effort: ties go lower, and nothing is made up") {
+        val luna = "Supported values are: 'none', 'low', 'medium', 'high', and 'xhigh'."
+        OpenAiCompatibleClient.nearestSupportedEffort("minimal", luna) shouldBe "none"
+        OpenAiCompatibleClient.nearestSupportedEffort("max", luna) shouldBe "xhigh"
+        OpenAiCompatibleClient.nearestSupportedEffort("Minimal ", luna) shouldBe "none"
+        // A value of the user's own (Custom) has no place on the scale to be near to.
+        OpenAiCompatibleClient.nearestSupportedEffort("turbo", luna) shouldBe null
+        // A refusal that names no list leaves the field out, as before.
+        OpenAiCompatibleClient.nearestSupportedEffort("minimal", "`reasoning_effort` is not supported") shouldBe
+            null
+        OpenAiCompatibleClient.nearestSupportedEffort("minimal", null) shouldBe null
+    }
+
+    test("only a refusal loses its retries; a busy server, a lost connection and a 408 keep them") {
+        fun http(status: Int) = DictateApiException.fromHttp(status, "Something went wrong")
+
+        http(400).isRetryable shouldBe false
+        http(404).isRetryable shouldBe false
+        http(408).isRetryable shouldBe true
+        http(425).isRetryable shouldBe true
+        http(500).isRetryable shouldBe true
+        http(503).isRetryable shouldBe true
+        DictateApiException(DictateApiException.Kind.NETWORK, "reset").isRetryable shouldBe true
+        DictateApiException(DictateApiException.Kind.TIMEOUT, "timeout").isRetryable shouldBe true
+        // The resend chip still reads the kind: a resend the user taps is theirs to try, not a loop of ours.
+        http(400).kind.isRetryable shouldBe true
+    }
+
+    // Issue #438: a connection that stalls was sent four times, each attempt waiting out the whole timeout,
+    // so the error took eight minutes at the default. The queued answer behind the stall is what a retry
+    // would have received, so a regression shows up as a success rather than as a hang.
+    test("a request that stalled for its whole budget is not sent again") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"Hallo Welt"}"""))
+                val client = OpenAiCompatibleClient(
+                    ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test", timeoutSeconds = 1),
+                )
+
+                val error = shouldThrow<DictateApiException> {
+                    client.transcribe(TranscriptionRequest(audioFile = audio, model = "whisper-1"))
+                }
+
+                error.kind shouldBe DictateApiException.Kind.TIMEOUT
+                server.requestCount shouldBe 1
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    // Judged by the time spent, not by the kind of error: a gateway that gives up after a long wait answers
+    // with a 5xx, not a timeout, and repeating it multiplies the wait just the same. An error inside the
+    // budget is still retried; once the request has been going for the budget, the pause included, it ends.
+    test("an error is retried only while the request is inside its budget") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().setResponseCode(504).setHeadersDelay(1, TimeUnit.SECONDS),
+                )
+                server.enqueue(MockResponse().setResponseCode(504))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"Hallo Welt"}"""))
+                val client = OpenAiCompatibleClient(
+                    ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test", timeoutSeconds = 2),
+                )
+
+                val error = shouldThrow<DictateApiException> {
+                    client.transcribe(TranscriptionRequest(audioFile = audio, model = "whisper-1"))
+                }
+
+                error.kind shouldBe DictateApiException.Kind.SERVER_ERROR
+                server.requestCount shouldBe 2
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
     // --- Azure Speech / MAI-Transcribe (issue #349) ---
 
     test("Azure carries every option in the definition part, with MAI switched on") {
@@ -550,9 +895,10 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
                     audioFile = audio,
                     model = "MAI-Transcribe-2",
                     language = "de",
-                    // The hint the app actually composes: the punctuation sample sentence with the
-                    // user's glossary appended behind it (DictatePromptDefaults.appendCustomWords).
+                    // What the app sends: the punctuation sample sentence with the user's glossary appended
+                    // behind it (DictatePromptDefaults.appendCustomWords), and the glossary on its own.
                     prompt = "Hallo. Vielen Dank. DevEmperor, Dictate",
+                    vocabulary = listOf("DevEmperor", "Dictate"),
                 ),
             )
             val recorded = server.takeRequest()
@@ -573,12 +919,13 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
             // The point of the whole provider: fillers and false starts dropped before we ever see them.
             body shouldContain "\"transcribeStyle\":\"clean\""
             body shouldContain "\"locales\":[\"de\"]"
-            // The style hint has no prose slot on a dedicated STT model, so its terms bias recognition —
-            // and the sample sentence in front of them must not come along. Azure calls this field
-            // keyword biasing, so "Hallo. Vielen Dank." in it would nudge every dictation towards a
-            // greeting nobody asked for.
+            // A dedicated STT model has no prose slot, so the custom words bias recognition and the sample
+            // sentence stays behind. Azure calls this field keyword biasing, so "Hallo. Vielen Dank." in
+            // it would nudge every dictation towards a greeting nobody asked for.
             body shouldContain "\"phrases\":[\"DevEmperor\",\"Dictate\"]"
             body shouldNotContain "Vielen Dank"
+            // Azure masks swear words by default, and MAI honours it since about 2026-11-20 (#496).
+            body shouldContain "\"profanityFilterMode\":\"None\""
         }
     }
 
@@ -610,6 +957,8 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
             // transcribeStyle is documented for the 2 generation alone, so 1.5 is asked for nothing.
             body shouldNotContain "transcribeStyle"
             body shouldNotContain "phraseList"
+            // Masking applies to 1.5 as well (measured 2026-11-26), so the field goes to every generation.
+            body shouldContain "\"profanityFilterMode\":\"None\""
         }
     }
 
@@ -711,18 +1060,520 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
         OpenAiCompatibleClient.azureSupportsTranscribeStyle("MAI-Transcribe-1") shouldBe false
     }
 
-    // A vocabulary term is a name, and a name has no full stop with a space behind it. Shared by Azure's
-    // phraseList (#349) and Google's custom_vocabulary (#292), which had the same leak.
-    test("a bias term never carries the sentence that stood in front of it") {
-        // What the leak looked like: the glossary's first entry arrives welded to the sample sentence.
-        OpenAiCompatibleClient.afterLastSentenceEnd("Hallo. Vielen Dank. DevEmperor") shouldBe "DevEmperor"
-        OpenAiCompatibleClient.afterLastSentenceEnd("你好。谢谢。 Dictate") shouldBe "Dictate"
-        OpenAiCompatibleClient.afterLastSentenceEnd("नमस्ते। धन्यवाद। Dictate") shouldBe "Dictate"
+    // --- Scaleway (issue #423) ---
 
-        // Everything that was already a term comes through untouched — including the abbreviation that
-        // ends in a stop, which is why the rule asks for the space rather than the stop alone.
-        listOf("DevEmperor", "FlorisBoard", "Dr.", "z.B.", "Anna-Lena Müller").forAll {
-            OpenAiCompatibleClient.afterLastSentenceEnd(it) shouldBe it
+    // Both halves of Scaleway are plain OpenAI on one host, which is the whole reason the preset needed no
+    // wire format of its own. This holds it to that: the path under `/v1/`, a Bearer key, and the singular
+    // `language` that whisper-large-v3 reads.
+    test("Scaleway transcribes over plain OpenAI multipart with a Bearer key") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
         }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"Guten Morgen"}"""))
+                val preset = ProviderRegistry.SCALEWAY
+                val client = OpenAiCompatibleClient.from(
+                    preset, "scw-secret", baseUrlOverride = server.url("/v1/").toString(),
+                )
+
+                val result = client.transcribe(
+                    TranscriptionRequest(audio, preset.defaultTranscriptionModel.orEmpty(), language = "de"),
+                )
+                val recorded = server.takeRequest()
+                val body = recorded.body.readUtf8()
+
+                result.text shouldBe "Guten Morgen"
+                recorded.path shouldBe "/v1/audio/transcriptions"
+                recorded.getHeader("Authorization") shouldBe "Bearer scw-secret"
+                body shouldContain "name=\"model\"\r\n\r\nwhisper-large-v3"
+                body shouldContain "name=\"language\"\r\n\r\nde"
+                body shouldNotContain "name=\"languages"
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    // Measured 2026-09-25 with a key on an account that had no payment method yet: the key is valid, and
+    // every request is still refused, in these words and in Scaleway's flat error shape rather than
+    // OpenAI's envelope. What has to survive is the kind — quota, not a wrong key, because the key is
+    // fine — and Scaleway's own sentence rather than the raw JSON around it.
+    test("a Scaleway account without quota reads as quota, in Scaleway's own words") {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(429)
+                    .setHeader("x-ratelimit-limit-requests", "0")
+                    .setBody(
+                        """{"status":429,"error":"INSUFFICIENT QUOTA","message":"You exceeded your """ +
+                            """current quota of requests per minute. Slow down your usage or increase your """ +
+                            """quotas."}""",
+                    ),
+            )
+            val preset = ProviderRegistry.SCALEWAY
+            val client = OpenAiCompatibleClient.from(
+                preset, "scw-secret", baseUrlOverride = server.url("/v1/").toString(),
+            )
+
+            val error = shouldThrow<DictateApiException> {
+                client.complete(ChatRequest.ofUser(preset.defaultChatModel.orEmpty(), "Hallo"))
+            }
+
+            error.kind shouldBe DictateApiException.Kind.QUOTA_EXCEEDED
+            error.message.orEmpty() shouldStartWith "You exceeded your current quota"
+            server.requestCount shouldBe 1
+        }
+    }
+
+    // The model server behind Scaleway's gateway answers in OpenAI's envelope, but with `"code":400` as a
+    // number, and a String-typed field used to refuse the whole envelope over it. Both bodies are what the
+    // endpoint returned on 2026-09-25. What has to come out is the provider's sentence rather than the
+    // JSON, and a kind the app can act on: an oversized file offers to keep the recording, and a format it
+    // refuses gets the untouched WAV instead (#281). Two responses each, so a regression back to a retried
+    // UNKNOWN fails on the count rather than hanging on an empty queue.
+    test("Scaleway's refusals are read as the size and format errors they are") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        val tooBig = """{"error":{"message":"Maximum file size exceeded (parameter=audio_filesize_mb, """ +
+            """value=25.000041961669922)","type":"BadRequestError","param":"audio_filesize_mb","code":400}}"""
+        val badFormat = """{"error":{"message":"Invalid file format. Please convert your file to a """ +
+            """supported format: ['flac', 'm4a', 'mpeg', 'mp2', 'mp3', 'mp4', 'ogg', 'wav', 'webm'].",""" +
+            """"type":"BadRequestError","param":null,"code":400}}"""
+        try {
+            listOf(
+                tooBig to DictateApiException.Kind.CONTENT_SIZE_LIMIT,
+                badFormat to DictateApiException.Kind.FORMAT_NOT_SUPPORTED,
+            ).forAll { (body, kind) ->
+                MockWebServer().use { server ->
+                    repeat(2) { server.enqueue(MockResponse().setResponseCode(400).setBody(body)) }
+                    val client = OpenAiCompatibleClient.from(
+                        ProviderRegistry.SCALEWAY, "scw-secret", baseUrlOverride = server.url("/v1/").toString(),
+                    )
+
+                    val error = shouldThrow<DictateApiException> {
+                        client.transcribe(TranscriptionRequest(audio, "whisper-large-v3"))
+                    }
+
+                    error.kind shouldBe kind
+                    error.code shouldBe "400"
+                    error.message.orEmpty() shouldNotContain "\"error\""
+                    server.requestCount shouldBe 1
+                }
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    // A wrong key is a 403 at Scaleway, not a 401, and the credentials step of the connection test is the
+    // catalog request below — so it is the one that has to name the key.
+    test("a wrong Scaleway key is named as one, though it arrives as a 403") {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(403).setBody(
+                    """{"status":403,"error":"FORBIDDEN","message":"insufficient permissions to access the resource"}""",
+                ),
+            )
+            val client = OpenAiCompatibleClient.from(
+                ProviderRegistry.SCALEWAY, "not-a-key", baseUrlOverride = server.url("/v1/").toString(),
+            )
+
+            val error = shouldThrow<DictateApiException> { client.listModels() }
+
+            error.kind shouldBe DictateApiException.Kind.INVALID_API_KEY
+            error.message.orEmpty() shouldContain "insufficient permissions"
+            server.takeRequest().path shouldBe "/v1/models"
+        }
+    }
+
+    // --- OVHcloud (issue #423) ---
+
+    // One base URL for the whole catalog, which is what made OVHcloud the same plain preset as Scaleway
+    // rather than the per-model editor the reporter expected.
+    test("OVHcloud transcribes over plain OpenAI multipart with a Bearer key") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"Guten Morgen"}"""))
+                val preset = ProviderRegistry.OVHCLOUD
+                val client = OpenAiCompatibleClient.from(
+                    preset, "ovh-token", baseUrlOverride = server.url("/v1/").toString(),
+                )
+
+                val result = client.transcribe(
+                    TranscriptionRequest(audio, preset.defaultTranscriptionModel.orEmpty(), language = "de"),
+                )
+                val recorded = server.takeRequest()
+                val body = recorded.body.readUtf8()
+
+                result.text shouldBe "Guten Morgen"
+                recorded.path shouldBe "/v1/audio/transcriptions"
+                recorded.getHeader("Authorization") shouldBe "Bearer ovh-token"
+                body shouldContain "name=\"model\"\r\n\r\nwhisper-large-v3"
+                body shouldContain "name=\"language\"\r\n\r\nde"
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    // OVHcloud serves anonymous requests, so the worry is a wrong key being served as no key at all — a
+    // connection test that could never fail. It is not: both bodies are what the gateway answered on
+    // 2026-09-25, flat rather than enveloped, and each has to arrive as its own kind with its own words.
+    test("OVHcloud's gateway names a wrong key and a spent rate limit as what they are") {
+        listOf(
+            403 to """{"message":"Forbidden: authentication failed.  Please generate a new one at """ +
+                """https://kepler.ai.cloud.ovh.net/v1/oauth/ovh/authorize?iam_action=publicCloudProject:""" +
+                """ai:endpoints/call"}""",
+            429 to """{"message":"API rate limit exceeded","request_id":"698f0f1a6059fc751c903236eec22a05"}""",
+        ).forAll { (status, body) ->
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(status).setBody(body))
+                val client = OpenAiCompatibleClient.from(
+                    ProviderRegistry.OVHCLOUD, "not-a-key", baseUrlOverride = server.url("/v1/").toString(),
+                )
+
+                val error = shouldThrow<DictateApiException> { client.listModels() }
+
+                if (status == 403) {
+                    error.kind shouldBe DictateApiException.Kind.INVALID_API_KEY
+                    error.message.orEmpty() shouldStartWith "Forbidden: authentication failed."
+                } else {
+                    error.kind shouldBe DictateApiException.Kind.QUOTA_EXCEEDED
+                    error.message shouldBe "API rate limit exceeded"
+                }
+                server.requestCount shouldBe 1
+            }
+        }
+    }
+
+    // --- xAI Grok Voice Transcribe (issue #435) ---
+
+    test("the xAI preset transcribes and streams on the key it already rewords with") {
+        val xai = ProviderRegistry.XAI
+        xai.capabilities.chat shouldBe true
+        xai.capabilities.transcription shouldBe true
+        xai.transcriptionApi shouldBe TranscriptionApi.XAI_STT
+        xai.supportsRealtime shouldBe true
+        xai.realtimeApi shouldBe RealtimeApi.XAI
+        xai.defaultTranscriptionModel shouldBe "grok-voice-transcribe-2.0"
+        // WebM is not in the docs but measured (2026-11-04); AMR is refused by the endpoint.
+        xai.acceptedAudioContainers shouldContain AudioContainer.WEBM
+        xai.acceptedAudioContainers shouldNotContain AudioContainer.AMR
+        ProviderRegistry.maxUploadBytes("xai") shouldBe 500_000_000L
+    }
+
+    // The three ways this endpoint differs from OpenAI's, each held here: the path and its fields, the
+    // file part last, and the custom words as `keyterm` with the sample sentence left behind.
+    test("xAI sends every field before the file, and the glossary as key terms") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().setResponseCode(200).setBody(
+                        """
+                        {"text":"Hallo Welt","language":"de","duration":1.2,
+                         "words":[{"text":"Hallo","start":0.1,"end":0.5},{"text":"Welt","start":0.5,"end":1.0}]}
+                        """.trimIndent(),
+                    ),
+                )
+                val client = OpenAiCompatibleClient.from(
+                    ProviderRegistry.XAI, "xai-test", baseUrlOverride = server.url("/v1/").toString(),
+                )
+
+                val result = client.transcribe(
+                    TranscriptionRequest(
+                        audioFile = audio,
+                        model = "grok-voice-transcribe-2.0",
+                        language = "de",
+                        prompt = "Hallo. Vielen Dank. DevEmperor, Dictate, " +
+                            "Donaudampfschifffahrtsgesellschaftskapitänswitwenrente",
+                        vocabulary = listOf(
+                            "DevEmperor", "Dictate", "Donaudampfschifffahrtsgesellschaftskapitänswitwenrente",
+                        ),
+                    ),
+                )
+                val recorded = server.takeRequest()
+                val body = recorded.body.readUtf8()
+
+                result.text shouldBe "Hallo Welt"
+                recorded.path shouldBe "/v1/stt"
+                recorded.getHeader("Authorization") shouldBe "Bearer xai-test"
+                body shouldContain "name=\"model\"\r\n\r\ngrok-voice-transcribe-2.0"
+                // The language alone only formats numbers when `format` is on, and `format` without a
+                // language is a 400 — so they travel as a pair.
+                body shouldContain "name=\"language\"\r\n\r\nde"
+                body shouldContain "name=\"format\"\r\n\r\ntrue"
+                body shouldContain "name=\"keyterm\"\r\n\r\nDevEmperor"
+                body shouldContain "name=\"keyterm\"\r\n\r\nDictate"
+                body shouldNotContain "Vielen Dank"
+                // Past xAI's 50 characters a term, so it is left out rather than refused with the rest.
+                body shouldNotContain "Donaudampfschifffahrt"
+                // Fields after the file "may be ignored" by xAI's streaming upload: nothing may follow it.
+                val file = body.indexOf("name=\"file\"")
+                listOf("model", "language", "format", "keyterm").forAll { field ->
+                    body.lastIndexOf("name=\"$field\"") shouldBeLessThan file
+                }
+                body shouldNotContain "name=\"prompt\""
+                body shouldNotContain "name=\"response_format\""
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    test("xAI auto-detect sends neither the language nor the formatting switch, and no sample as a term") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"Hello"}"""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"Привіт"}"""))
+                val client = OpenAiCompatibleClient.from(
+                    ProviderRegistry.XAI, "xai-test", baseUrlOverride = server.url("/v1/").toString(),
+                )
+
+                client.transcribe(TranscriptionRequest(audio, "grok-voice-transcribe-2.0", language = "detect"))
+                // Ukrainian is transcribed but not in xAI's formatting table, and the hint is the bare
+                // sample sentence the app sends when there are no custom words.
+                client.transcribe(
+                    TranscriptionRequest(
+                        audio, "grok-voice-transcribe-2.0", language = "uk", prompt = "Привіт. Дуже дякую.",
+                    ),
+                )
+
+                listOf(server.takeRequest(), server.takeRequest()).forAll { recorded ->
+                    val body = recorded.body.readUtf8()
+                    body shouldNotContain "name=\"language\""
+                    body shouldNotContain "name=\"format\""
+                    body shouldNotContain "name=\"keyterm\""
+                }
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    test("the app's language codes become the ones xAI formats for, or none") {
+        OpenAiCompatibleClient.xaiLanguage("de") shouldBe "de"
+        OpenAiCompatibleClient.xaiLanguage("pt-BR") shouldBe "pt"
+        // Whisper's Tagalog is the Filipino xAI lists as `fil`.
+        OpenAiCompatibleClient.xaiLanguage("tl") shouldBe "fil"
+        OpenAiCompatibleClient.xaiLanguage("zh-CN") shouldBe null
+        OpenAiCompatibleClient.xaiLanguage("uk") shouldBe null
+        OpenAiCompatibleClient.xaiLanguage("detect") shouldBe null
+        OpenAiCompatibleClient.xaiLanguage(null) shouldBe null
+    }
+
+    // Measured 2026-09-29 against api.x.ai: a wrong key is a 400, and the sentence sits in `error` as a
+    // string. Both have to come through — the kind from the sentence, and the sentence instead of JSON.
+    test("a wrong xAI key is named as one in xAI's own words, though it arrives as a 400") {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(400).setBody(
+                    """{"code":"invalid-argument","error":"Incorrect API key provided. """ +
+                        """You can obtain an API key from https://console.x.ai."}""",
+                ),
+            )
+            val client = OpenAiCompatibleClient.from(
+                ProviderRegistry.XAI, "xai-wrong", baseUrlOverride = server.url("/v1/").toString(),
+            )
+
+            val error = shouldThrow<DictateApiException> { client.listModels() }
+
+            error.kind shouldBe DictateApiException.Kind.INVALID_API_KEY
+            error.message shouldBe
+                "Incorrect API key provided. You can obtain an API key from https://console.x.ai."
+            error.code shouldBe "invalid-argument"
+            server.requestCount shouldBe 1
+        }
+    }
+
+    // #455: only a server that was never reached may be handed to another provider. Once a connection was
+    // made, the provider has (some of) the audio, and a timeout or a reset there is #391's slow answer.
+    test("a connection that could not be made is told apart from one that broke or went quiet") {
+        fun io(cause: Throwable) = DictateApiException.fromIo(cause)
+
+        io(UnknownHostException("Unable to resolve host \"home.lan\"")).isConnectFailure shouldBe true
+        io(ConnectException("Failed to connect to /192.168.1.20:8000")).isConnectFailure shouldBe true
+        io(NoRouteToHostException("No route to host")).isConnectFailure shouldBe true
+        // Android's and the JVM's words for a connect timeout.
+        io(SocketTimeoutException("failed to connect to /192.168.1.20 (port 8000) from /10.0.0.5 (port 41234) after 4000ms"))
+            .isConnectFailure shouldBe true
+        io(SocketTimeoutException("Connect timed out")).isConnectFailure shouldBe true
+        // Wrapped, as OkHttp sometimes hands it on.
+        io(IOException("canceled", ConnectException("Connection refused"))).isConnectFailure shouldBe true
+
+        io(SocketTimeoutException("timeout")).isConnectFailure shouldBe false
+        io(SocketTimeoutException("Read timed out")).isConnectFailure shouldBe false
+        io(SocketException("Connection reset")).isConnectFailure shouldBe false
+        io(IOException("unexpected end of stream on http://192.168.1.20:8000/...")).isConnectFailure shouldBe false
+        io(SSLHandshakeException("Trust anchor for certification path not found.")).isConnectFailure shouldBe false
+        DictateApiException.fromHttp(502, "Bad gateway").isConnectFailure shouldBe false
+    }
+
+    test("a client with another provider waiting gives up on an unreachable server at once") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        // A port that was free a moment ago: nothing listens there, so the connection is refused.
+        val closedPort = ServerSocket(0).use { it.localPort }
+        try {
+            val retries = mutableListOf<Int>()
+            val client = OpenAiCompatibleClient(
+                ProviderConfig(
+                    baseUrl = "http://127.0.0.1:$closedPort/v1/",
+                    apiKey = "test",
+                    handOverUnreachable = true,
+                ),
+            )
+            val started = System.nanoTime()
+
+            val error = shouldThrow<DictateApiException> {
+                client.transcribe(TranscriptionRequest(audioFile = audio, model = "whisper-1")) { retries += it }
+            }
+
+            error.isConnectFailure shouldBe true
+            retries shouldBe emptyList()
+            // Without the hand-over this is three retries three seconds apart.
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started).toInt() shouldBeLessThan 2_000
+        } finally {
+            audio.delete()
+        }
+    }
+
+    test("a server that answered keeps its retries while another provider waits") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply {
+            writeBytes("RIFF-test-audio".encodeToByteArray())
+        }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(503))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"Hallo Welt"}"""))
+                val client = OpenAiCompatibleClient(
+                    ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test", handOverUnreachable = true),
+                )
+
+                val result = client.transcribe(TranscriptionRequest(audioFile = audio, model = "whisper-1"))
+
+                result.text shouldBe "Hallo Welt"
+                server.requestCount shouldBe 2
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    test("a client with another provider waiting connects with the short timeout") {
+        fun connectMillis(handOver: Boolean) = OpenAiCompatibleClient(
+            ProviderConfig(baseUrl = "https://example.test/v1/", apiKey = "test", handOverUnreachable = handOver),
+        ).buildClient().connectTimeoutMillis
+
+        connectMillis(handOver = true) shouldBe 4_000
+        connectMillis(handOver = false) shouldBe 8_000
+    }
+
+    // #447: Google's dedicated transcription model refused every request of a free-tier key on 2026-10-07,
+    // and the chat model transcribed the same clip. The answers below are Google's own error shapes.
+    fun geminiClient(server: MockWebServer) = OpenAiCompatibleClient(
+        ProviderConfig(
+            baseUrl = server.url("/v1beta/openai/").toString(),
+            apiKey = "test",
+            transcriptionApi = TranscriptionApi.GEMINI_GENERATE_CONTENT,
+        ),
+    )
+    val geminiText = """{"candidates":[{"content":{"parts":[{"text":"Hallo Welt"}]}}]}"""
+
+    test("a refusal of Google's transcription model hands the recording to the chat model once") {
+        val refusals = listOf(
+            400 to """{"error":{"code":400,"message":"Thinking is not enabled for this model","status":"INVALID_ARGUMENT"}}""",
+            429 to """{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED"}}""",
+            404 to """{"error":{"code":404,"message":"models/gemini-3.5-transcribe is not found","status":"NOT_FOUND"}}""",
+        )
+        val audio = createTempFile(suffix = ".wav").toFile().apply { writeBytes("RIFF-test-audio".encodeToByteArray()) }
+        try {
+            for ((status, body) in refusals) {
+                MockWebServer().use { server ->
+                    server.enqueue(MockResponse().setResponseCode(status).setBody(body))
+                    server.enqueue(MockResponse().setResponseCode(200).setBody(geminiText))
+
+                    val result = geminiClient(server).transcribe(TranscriptionRequest(audio, "gemini-3.5-transcribe"))
+
+                    result.text shouldBe "Hallo Welt"
+                    server.takeRequest().path shouldBe "/v1beta/interactions"
+                    server.takeRequest().path shouldBe "/v1beta/models/${ProviderRegistry.GEMINI.defaultChatModel}:generateContent"
+                    server.requestCount shouldBe 2
+                }
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    test("a rejected Gemini key is not sent to the chat model as well") {
+        val audio = createTempFile(suffix = ".wav").toFile().apply { writeBytes("RIFF-test-audio".encodeToByteArray()) }
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().setResponseCode(400).setBody(
+                        """{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.",""" +
+                            """"status":"INVALID_ARGUMENT"}}""",
+                    ),
+                )
+                shouldThrow<DictateApiException> {
+                    geminiClient(server).transcribe(TranscriptionRequest(audio, "gemini-3.5-transcribe"))
+                }.kind shouldBe DictateApiException.Kind.INVALID_API_KEY
+                server.requestCount shouldBe 1
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
+    test("a model this key cannot use reads as that, not as an unknown error") {
+        DictateApiException.fromHttp(400, "Thinking is not enabled for this model").kind shouldBe
+            DictateApiException.Kind.MODEL_UNAVAILABLE
+        DictateApiException.fromHttp(
+            404,
+            "Model 'gemini-3.5-transcribe-x' not found. Did you mean 'gemini-3.5-transcribe'?",
+            code = "not_found",
+        ).kind shouldBe DictateApiException.Kind.MODEL_UNAVAILABLE
+        // The same words in a 5xx are the server's trouble, and a plain bad request stays unknown.
+        DictateApiException.fromHttp(503, "Overloaded for this model").kind shouldBe DictateApiException.Kind.SERVER_ERROR
+        DictateApiException.fromHttp(400, "Invalid JSON payload").kind shouldBe DictateApiException.Kind.UNKNOWN
+    }
+
+    test("a model the provider switched off reads as retired, one the key may not use does not (#503)") {
+        // The providers' own words, asked of the endpoints on 2026-12-02.
+        val gemini = DictateApiException.fromHttp(
+            404,
+            "This model models/gemini-2.0-flash is no longer available. Please update your code to use " +
+                "models/gemini-3.8-flash for the latest features and improvements.",
+        )
+        gemini.kind shouldBe DictateApiException.Kind.MODEL_UNAVAILABLE
+        gemini.isModelRetired shouldBe true
+        DictateApiException.fromHttp(
+            404, "This model models/gemini-2.5-flash-lite is no longer available to new users.",
+        ).isModelRetired shouldBe true
+        val openai = DictateApiException.fromHttp(
+            404,
+            "The model `gpt-4.1-nano` has been deprecated, learn more here: https://platform.openai.com/docs/deprecations",
+            code = "model_not_found",
+        )
+        openai.kind shouldBe DictateApiException.Kind.MODEL_UNAVAILABLE
+        openai.isModelRetired shouldBe true
+        // A project that may not use the model: the same kind, but nothing was switched off.
+        DictateApiException.fromHttp(
+            403, "Project proj_x does not have access to model gpt-6-luna", code = "model_not_found",
+        ).isModelRetired shouldBe false
+        // Retired words about something that is no model stay what they were.
+        DictateApiException.fromHttp(503, "The service is no longer available, try later").kind shouldBe
+            DictateApiException.Kind.SERVER_ERROR
     }
 })
