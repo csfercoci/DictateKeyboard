@@ -6,6 +6,7 @@ on:
       - main
       - copilot/implementare-android-15-voice-optimization
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,36 +17,79 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
 
-      - name: Ensure Gradle wrapper is executable
-        run: chmod +x ./gradlew ./tools/fetch-sherpa-onnx.sh
+      - name: Read Android SDK versions from the project
+        id: sdk
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import pathlib, tomllib
+          versions = tomllib.loads(pathlib.Path("gradle/tools.versions.toml").read_text())["versions"]
+          sdk = next(line.split("=")[1].strip() for line in pathlib.Path("gradle.properties").read_text().splitlines()
+                     if line.startswith("projectCompileSdk="))
+          print(f"tools={versions['cmdlineTools']}")
+          print(f"packages=platform-tools platforms;android-{sdk} build-tools;{versions['buildTools']} ndk;{versions['ndk']} cmake;{versions['cmake']}")
+          print(f"build-tools={versions['buildTools']}")
+          PY
 
-      - name: Fetch sherpa-onnx + ORT runtime artifacts
+      # Hosted images can have an SDK without sdkmanager on PATH.
+      - name: Install Android command-line tools and missing SDK packages
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          cmdline-tools-version: ${{ steps.sdk.outputs.tools }}
+          packages: ${{ steps.sdk.outputs.packages }}
+          log-accepted-android-sdk-licenses: false
+
+      - name: Fetch missing sherpa-onnx and ORT libraries
         run: ./tools/fetch-sherpa-onnx.sh
 
-      - name: Build the ARM64 Bergamot translation library
+      - name: Cache ARM64 Bergamot library
+        uses: actions/cache@v5
+        with:
+          path: app/src/main/jniLibs/arm64-v8a/libdictate_bergamot.so
+          key: bergamot-arm64-${{ hashFiles('tools/bergamot/build-android.sh', 'tools/bergamot/CMakeLists.txt', 'tools/bergamot/jni/**', 'tools/bergamot/patches/**', 'gradle/tools.versions.toml') }}
+
+      - name: Build ARM64 Bergamot when missing
         run: |
-          ndk=$(awk -F'"' '/^ndk =/ {print $2}' gradle/tools.versions.toml)
-          cmake=$(awk -F'"' '/^cmake =/ {print $2}' gradle/tools.versions.toml)
-          sdkmanager "ndk;$ndk" "cmake;$cmake"
-          bash tools/bergamot/build-android.sh
+          library=app/src/main/jniLibs/arm64-v8a/libdictate_bergamot.so
+          if [[ ! -s "$library" ]]; then
+            bash tools/bergamot/build-android.sh arm64-v8a
+          fi
+          test -s "$library"
 
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      # PRs and repositories without a configured key use Gradle's runner-local debug key.
+      - name: Sign and verify the debug APK
+        env:
+          DEBUG_KEYSTORE: ${{ github.event_name == 'push' && secrets.ANDROID_DEBUG_KEYSTORE_BASE64 || '' }}
+          BUILD_TOOLS: ${{ steps.sdk.outputs.build-tools }}
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          signer="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+          if [[ -n "$DEBUG_KEYSTORE" ]]; then
+            key=$(mktemp)
+            trap 'rm -f "$key"' EXIT
+            printf '%s' "$DEBUG_KEYSTORE" | base64 --decode > "$key"
+            "$signer" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android "$apk"
+          else
+            echo "::notice::Using the temporary runner debug key. This APK may not update a previous installation."
+          fi
+          "$signer" verify --print-certs "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum "$apk" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload debug APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -54,3 +98,12 @@ jobs:
 
       - name: Run debug unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: debug-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
