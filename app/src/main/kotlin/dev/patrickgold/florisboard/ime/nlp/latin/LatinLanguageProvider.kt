@@ -990,7 +990,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         if (!prefs.suggestion.nextWordPrediction.get()) return emptyList()
         if (!isAtPredictionPoint(content.textBeforeSelection, content.phantomSpacePending)) return emptyList()
         val index = lowerIndexFor(subtype)
-        val context = previousWordsOf(content, index, 2)
+        val context = previousWordsOf(content, index, if (index.lang == "ro") 3 else 2)
         val prevWord = context.lastOrNull() ?: return emptyList()
         val bigrams = bigramsFor(subtype)
         val prefix = "$prevWord "
@@ -1023,7 +1023,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // those pairs are all in it already and "the" cannot tell "in the" from "at the". The trigram
         // answers about half the time; where it does not, the bigram table is unchanged from before.
         val trigrams = trigramsFor(subtype)
-        val deepPrefix = if (context.size >= 2) context.joinToString(" ") else null
+        val deepPrefix = if (context.size >= 2) context.takeLast(2).joinToString(" ") else null
+        val phrases = if (index.lang == "ro") RomanianPhrases.suggestions(context) else emptyMap()
         val deepPairs = if (deepPrefix != null && !trigrams.isEmpty) {
             trigrams.topContinuations(deepPrefix, maxCandidateCount)
         } else {
@@ -1046,7 +1047,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // Deliberately the dictionary's own frequency order rather than the user's learned words: a
         // fresh install has no learned words at all, and this exists precisely for the moments when
         // there is nothing better to say.
-        val fallback = if (learnedPairs.isEmpty() && deepPairs.isEmpty() && corpusPairs.isEmpty()) {
+        val fallback = if (learnedPairs.isEmpty() && phrases.isEmpty() && deepPairs.isEmpty() && corpusPairs.isEmpty()) {
             rankedWordsFor(subtype).take(maxCandidateCount).map { index.fold(it) }.filter { it.isNotEmpty() }
         } else {
             emptyList()
@@ -1054,15 +1055,24 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
 
         // A folded table merges `z moją` and `z moja`; it also kept how the corpus wrote the word there.
         fun written(candidate: String): String? =
-            deepPrefix?.let { trigrams.spellingOf("$it $candidate")?.first }
+            phrases[candidate] ?: deepPrefix?.let { trigrams.spellingOf("$it $candidate")?.first }
                 ?: bigrams.spellingOf("$prevWord $candidate")?.first
 
-        return mergePredictions(learnedPairs, deepPairs, corpusPairs + fallback, maxCandidateCount).map { (candidate, isLearned) ->
-            // A learned pair is stored as the user typed it, so it needs no spelling looked up.
-            val text = if (isLearned) index.canonical[candidate] ?: candidate else index.spell(candidate, written(candidate))
+        val predictions = if (index.lang == "ro") {
+            RomanianPhrases.rank(learnedPairs, phrases, deepPairs, corpusPairs + fallback, maxCandidateCount)
+        } else {
+            mergePredictions(learnedPairs, deepPairs, corpusPairs + fallback, maxCandidateCount)
+        }
+        return predictions.map { (candidate, isLearned) ->
+            val text = when {
+                !isLearned -> index.spell(candidate, written(candidate))
+                index.lang == "ro" -> candidate
+                else -> index.canonical[candidate] ?: candidate
+            }
+            val frequencyKey = if (isLearned && index.lang == "ro") index.fold(candidate) else candidate
             WordSuggestionCandidate(
                 text = text,
-                confidence = (index.freq[candidate] ?: 0) / 255.0,
+                confidence = (index.freq[frequencyKey] ?: 0) / 255.0,
                 isEligibleForAutoCommit = false,
                 sourceProvider = this,
                 isLearned = isLearned,
@@ -1928,7 +1938,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // flag for a prefix the walk finds nothing for, and quietly make autocorrect more timid in a case
         // nobody measured. Keeping the promoted set a subset of what the walk could produce leaves that
         // decision exactly where it was.
-        val contextWords = previousWordsOf(content, index, 2)
+        val usePhrases = index.lang == "ro" && prefs.suggestion.nextWordPrediction.get()
+        val contextWords = previousWordsOf(content, index, if (usePhrases) 3 else 2)
         val foldedTyped = index.fold(word)
         val ctxPrevWord = contextWords.lastOrNull()
         if (ctxPrevWord != null && foldedTyped.isNotEmpty()) {
@@ -1936,8 +1947,11 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             val ctxTrigrams = trigramsFor(subtype)
             // Two words of evidence outrank one, but only when the exact triple is common enough to be
             // a fact about the language rather than an accident of the corpus.
-            val deepPrefix = if (contextWords.size >= 2 && !ctxTrigrams.isEmpty) contextWords.joinToString(" ") else null
-            val deep = if (deepPrefix != null) {
+            val deepPrefix = if (contextWords.size >= 2 && !ctxTrigrams.isEmpty) {
+                contextWords.takeLast(2).joinToString(" ")
+            } else null
+            val phrase = if (usePhrases) RomanianPhrases.completion(contextWords, word, index.freq.keys) else null
+            val deep = phrase?.key ?: if (deepPrefix != null) {
                 ctxTrigrams.topContinuations(deepPrefix, CONTEXT_COMPLETION_SCAN)
                     .firstOrNull { it.startsWith(foldedTyped) && index.freq.containsKey(it) }
                     ?.takeIf { ctxTrigrams.countOf("$deepPrefix $it") >= IN_WORD_PREDICTION_MIN_COUNT }
@@ -1953,9 +1967,12 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             for (continuation in orderContextCompletions(deep, blessed, CONTEXT_COMPLETION_MAX)) {
                 if (out.size >= completionCap) break
                 // In the spelling the corpus used after these words, not the language's commonest one.
-                val written = (if (continuation == deep) deepPrefix else null)
-                    ?.let { ctxTrigrams.spellingOf("$it $continuation")?.first }
-                    ?: ctxBigrams.spellingOf("$ctxPrevWord $continuation")?.first
+                val written = when {
+                    phrase != null && continuation == phrase.key -> phrase.value
+                    continuation == deep && deepPrefix != null ->
+                        ctxTrigrams.spellingOf("$deepPrefix $continuation")?.first
+                    else -> null
+                } ?: ctxBigrams.spellingOf("$ctxPrevWord $continuation")?.first
                 val text = cased(index.spell(continuation, written))
                 out.putIfAbsent(
                     text.lowercase(),

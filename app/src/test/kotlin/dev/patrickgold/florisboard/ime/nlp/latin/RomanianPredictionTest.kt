@@ -23,20 +23,52 @@ class RomanianPredictionTest {
         val pairs = table("ro_bigrams.txt")
         val triples = table("ro_trigrams.txt")
         fun predict(text: String): List<String> {
-            val context = fold(text).split(' ').takeLast(2)
+            val context = fold(text).split(' ').takeLast(3)
             val word = context.last()
-            val prefix = context.joinToString(" ")
-            val deep = if (context.size == 2) triples.topContinuations(prefix, 3) else emptyList()
-            return LatinLanguageProvider.mergePredictions(
-                emptyList(), deep, pairs.topContinuations(word, 3), 3,
+            val prefix = context.takeLast(2).joinToString(" ")
+            val deep = if (context.size >= 2) triples.topContinuations(prefix, 3) else emptyList()
+            val phrases = RomanianPhrases.suggestions(context)
+            return RomanianPhrases.rank(
+                emptyList(), phrases, deep, pairs.topContinuations(word, 3), 3,
             ).map { (key, _) ->
-                triples.spellingOf("$prefix $key")?.first ?: pairs.spellingOf("$word $key")!!.first
+                phrases[key] ?: triples.spellingOf("$prefix $key")?.first ?: pairs.spellingOf("$word $key")!!.first
             }
         }
 
         assertEquals("să", predict("Vreau").first())
-        assertEquals(listOf("vă", "mă", "fiu"), predict("vreau sa"))
+        assertEquals(listOf("fac", "merg", "vă"), predict("vreau sa"))
         assertEquals(predict("vreau să"), predict("VREAU SA"))
         assertEquals("asta", predict("vreau să fac").first())
+        assertEquals("târziu", predict("eu te sun mai").first())
+        assertEquals("mâine", predict("noi ne vedem").first())
+        assertEquals("dimineața", predict("Buna").first())
+    }
+
+    @Test
+    fun `greetings only lead at the beginning of a clause`() {
+        assertEquals(listOf("dimineața", "ziua", "seara"), RomanianPhrases.suggestions(listOf("buna")).values.toList())
+        assertTrue(RomanianPhrases.suggestions(listOf("cea", "mai", "buna")).isEmpty())
+        assertTrue(RomanianPhrases.suggestions(listOf("in", "ce", "mai")).isEmpty())
+        assertEquals("faci", RomanianPhrases.suggestions(listOf("ce", "mai")).values.first())
+    }
+
+    @Test
+    fun `personal spellings win once even if the same word appears in every source`() {
+        val phrases = RomanianPhrases.suggestions(listOf("noi", "ne", "vedem"))
+        assertEquals(
+            listOf("mâine" to true, "azi" to false, "la" to false),
+            RomanianPhrases.rank(listOf("mâine", "maine"), phrases, listOf("maine", "la"), listOf("azi"), 3),
+        )
+    }
+
+    @Test
+    fun `conversational completion respects prefix accents and dictionary membership`() {
+        val context = listOf("ne", "vedem")
+        val keys = setOf("maine", "azi")
+        assertEquals("mâine", RomanianPhrases.completion(context, "mai", keys)?.value)
+        assertEquals("mâine", RomanianPhrases.completion(context, "Mâ", keys)?.value)
+        assertNull(RomanianPhrases.completion(context, "mă", keys))
+        assertNull(RomanianPhrases.completion(context, "ma", emptySet()))
+        assertNull(RomanianPhrases.completion(context, "x", keys))
     }
 }
