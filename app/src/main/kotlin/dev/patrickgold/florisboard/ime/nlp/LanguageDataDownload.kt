@@ -49,7 +49,7 @@ object LanguageDataDownload {
         if (lang !in BigramCatalog.BUNDLED && !GlideDictionaryManager.bigramInstalled(context, lang)) {
             bytes += BigramCatalog.forLang(lang)?.sizeBytes ?: 0L
         }
-        if (!GlideDictionaryManager.trigramInstalled(context, lang)) {
+        if (lang !in TrigramCatalog.BUNDLED && !GlideDictionaryManager.trigramInstalled(context, lang)) {
             bytes += TrigramCatalog.forLang(lang)?.sizeBytes ?: 0L
         }
         if (PinyinPackManager.handles(locale) && !PinyinPackManager.isInstalled(context)) {

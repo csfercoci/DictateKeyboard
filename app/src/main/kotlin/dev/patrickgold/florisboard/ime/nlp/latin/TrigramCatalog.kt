@@ -52,15 +52,12 @@ object TrigramCatalog {
      * Languages whose trigram file ships in the APK ([ime/dict/<lang>_trigrams.txt]) — never
      * downloaded, never deleted.
      *
-     * English, so the keyboard is whole the moment it is installed: its word list and both context
-     * tables are all in the APK, and someone who types English on a fresh phone with no connection
-     * gets the finished engine rather than a version of it that improves later. It costs 1.8 MB of
-     * download size once, against 1.8 MB fetched by nearly every user anyway.
+     * English and Romanian include both context tables for offline prediction on first use.
      */
-    val BUNDLED = setOf("en")
+    val BUNDLED = setOf("en", "ro")
 
     /**
-     * Every downloadable language; English is absent because it is bundled, see [BUNDLED]. A language
+     * Downloadable languages exclude the ones in [BUNDLED]. A language
      * missing from both simply has no second word of context: [NgramIndex.EMPTY] answers nothing, the
      * prediction falls back to the bigram table, and the keyboard behaves exactly as it did before this
      * existed — which is what made it safe to add these one pipeline run at a time.
@@ -101,7 +98,6 @@ object TrigramCatalog {
         TrigramDict("nn", "$REL/nn_trigrams_100k.txt", 1798431, "5adf91adba1ea2cd0bd134fd754cea0fbd0280c8251fb16bafacf4f9fa52d04c"),
         TrigramDict("pl", "$REL/pl_trigrams_100k.txt", 2185906, "203a542a2e61ee2ac2115d6455a5cbeae04ef865d12deed330c82b65d8fc4070"),
         TrigramDict("pt", "$REL/pt_trigrams_100k.txt", 1985614, "94e90f15121dafc0f5b3dc0dee1709920faae55877279a95ba048b9c24c87f46"),
-        TrigramDict("ro", "$REL/ro_trigrams_100k.txt", 1999092, "76cfaed02f0c82b56f0160733d021845e31280a9b47b82a18f30ab1f137421a0"),
         TrigramDict("ru", "$REL/ru_trigrams_100k.txt", 3786719, "8b0506f2988a08a6d5744e4f5a193462236e58f6e1f1629724cd36ef24bd955d"),
         TrigramDict("sk", "$REL/sk_trigrams_100k.txt", 2072186, "15002a633f96d9c0e611fdb17bf7116bd93a2dc13f3dccab29f7a5cabc0f1ebc"),
         TrigramDict("sl", "$REL/sl_trigrams_100k.txt", 1922207, "ced62c5bd8e72f041e4763209cd03d639713307756fb0b9cc94985f2aa209517"),

@@ -439,7 +439,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
      * Ensures the glide dictionary for [subtype]'s language downloads on first use (issue #127), and its
      * bigram file with it.
      *
-     * A bundled language must not be skipped outright: only English ships bigrams as an asset, so German —
+     * A bundled language must not be skipped outright: German —
      * whose word list is bundled — used to return here and never fetch `de_bigrams.txt` at all. The context
      * model was silently missing for it, and next-word prediction (#245) had nothing to work with.
      */
@@ -484,7 +484,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         }
 
     // Context model. Per-language "w1 w2" -> count and "w1 w2 w3" -> count tables, read from a
-    // downloaded <lang>_bigrams.txt / <lang>_trigrams.txt or the bundled English bigram asset. A
+    // downloaded <lang>_bigrams.txt / <lang>_trigrams.txt or the bundled English and Romanian assets. A
     // language without a file gets [NgramIndex.EMPTY] and context simply doesn't apply.
     //
     // The bigram table re-ranks corrections by the previous word AND feeds prediction; the trigram
@@ -548,13 +548,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         }
     }
 
-    /**
-     * The raw text of one context table, or null when the language has none. A downloaded per-language
-     * file takes precedence over a bundled asset — mirrors readDict for the unigram dictionaries. Only
-     * English bundles one, and only for bigrams.
-     */
+    /** Use the bundled Romanian tables even if an older version left downloads in private storage. */
     private fun tableText(lang: String, kind: String, downloaded: java.io.File): String? = runCatching {
-        if (downloaded.isFile && downloaded.length() > 0) {
+        if (lang != "ro" && downloaded.isFile && downloaded.length() > 0) {
             downloaded.readText()
         } else {
             appContext.assets.readText("ime/dict/${lang}_$kind.txt")

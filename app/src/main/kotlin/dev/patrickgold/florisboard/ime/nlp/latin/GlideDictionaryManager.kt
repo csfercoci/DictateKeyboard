@@ -64,7 +64,7 @@ object GlideDictionaryManager {
      * bumps on success. Best effort — failures leave the language uninstalled for a later retry.
      *
      * Set [dictBundled] for a language whose word list ships inside the APK: its dictionary must not be
-     * downloaded a second time, but its bigram file still has to be fetched.
+     * downloaded a second time. Any unbundled context tables still need to be fetched.
      */
     fun ensureDownloaded(context: Context, lang: String, dictBundled: Boolean = false) {
         val code = LatinLanguageProvider.normalizeLang(lang)
@@ -75,9 +75,6 @@ object GlideDictionaryManager {
         // The bigram file (autocorrect context, Tier 2) is fetched together with the glide dictionary when
         // an input language is added; also downloads on its own if the dict is already present from before.
         val needBigram = bigramSpec != null && !bigramInstalled(context, code)
-        // The trigram file (issue #334) rides along on the same trigger. It has no bundled languages —
-        // English included — because unlike the bigram table it feeds nothing but suggestions, so a
-        // language it has not reached yet simply predicts the way it did before.
         val needTrigram = trigramSpec != null && !trigramInstalled(context, code)
         // Files installed before checksums were recorded, checked once in the background (see verifyOnce).
         val unverified = listOfNotNull(

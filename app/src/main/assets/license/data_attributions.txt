@@ -2,14 +2,14 @@ DICTATE — THIRD-PARTY DATA & MODEL ATTRIBUTIONS
 ==============================================
 
 Dictate bundles and/or downloads language data and neural models from the following
-freely licensed sources. Of the language corpora, only aggregate frequency data (word
-and word-pair counts) is redistributed — never the underlying source texts. Every model
+freely licensed sources. Of the language corpora, only aggregate frequency data (word,
+word-pair and word-triple counts) is redistributed — never the underlying source texts. Every model
 listed here runs on your device; none of them send audio or text anywhere.
 
 
 1. Word-frequency dictionaries (glide typing, autocorrect, spell check)
 -----------------------------------------------------------------------
-Files: ime/dict/<lang>.json  (bundled English; other languages downloaded on demand)
+Files: ime/dict/<lang>.json  (English, German and Romanian bundled)
 
 Derived from the OPUS OpenSubtitles frequency lists.
   - OPUS — the open parallel corpus: https://opus.nlpl.eu
@@ -37,8 +37,8 @@ decide which spellings without diacritics are words of their own.
 
 2. Word-pair and word-triple frequency data for context (autocorrect Tier 2, prediction)
 ----------------------------------------------------------------------------------------
-Files: ime/dict/<lang>_bigrams.txt   (bundled English; other languages downloaded on demand)
-       ime/dict/<lang>_trigrams.txt  (downloaded on demand, all languages)
+Files: ime/dict/<lang>_bigrams.txt   (English and Romanian bundled)
+       ime/dict/<lang>_trigrams.txt  (English and Romanian bundled)
 
 Derived from the Leipzig Corpora Collection (Wortschatz), used under CC BY.
   - © Universität Leipzig / Sächsische Akademie der Wissenschaften / InfAI

@@ -90,3 +90,11 @@ the dictionaries also know as words, leaving its words and frequencies as they w
 Romanian is based on the project's [glide-dicts-v1 release](https://github.com/DevEmperor/DictateKeyboard/releases/download/glide-dicts-v1/ro.json)
 (SHA-256 `d37c91834d5944fb6b98a6c2ad5617fe43d3144d165a2ba8d30f34420d9ecef1`).
 The bundled copy normalizes legacy cedillas to comma-below letters and adds common missing words.
+
+The Romanian context tables also ship in the APK. They are unchanged aggregates from the Leipzig
+`ron_news_2024_1M` corpus under the CC BY terms in the context tables section above.
+
+- [ro_bigrams_150k.txt](https://github.com/DevEmperor/DictateKeyboard/releases/download/bigram-dicts-v1/ro_bigrams_150k.txt)
+  as `ro_bigrams.txt` (SHA-256 `1b9a27f83e19c3f15284c4c6d9ec1d492ae8b993947c21b240379d36bf2ab06b`).
+- [ro_trigrams_100k.txt](https://github.com/DevEmperor/DictateKeyboard/releases/download/trigram-dicts-v1/ro_trigrams_100k.txt)
+  as `ro_trigrams.txt` (SHA-256 `76cfaed02f0c82b56f0160733d021845e31280a9b47b82a18f30ab1f137421a0`).
