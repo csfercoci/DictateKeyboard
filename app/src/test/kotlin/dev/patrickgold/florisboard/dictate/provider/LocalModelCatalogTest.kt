@@ -71,8 +71,8 @@ class LocalModelCatalogTest {
                         "${spec.id} is a transducer and needs encoder, decoder and joiner",
                     )
                 }
-                // SenseVoice (#262): one non-autoregressive file, no encoder/decoder pair at all.
-                LocalModelKind.SENSE_VOICE -> {
+                // Both recognizers use a single graph without an encoder/decoder pair.
+                LocalModelKind.NEMO_CTC, LocalModelKind.SENSE_VOICE -> {
                     assertTrue(model in files, "${spec.id} needs its single model file")
                     assertTrue(
                         encoder !in files && decoder !in files && joiner !in files,

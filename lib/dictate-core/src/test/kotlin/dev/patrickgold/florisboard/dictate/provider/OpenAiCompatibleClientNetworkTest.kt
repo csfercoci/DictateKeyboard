@@ -346,11 +346,15 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
     // chain then committed that empty string over the user's dictation without a word being said.
     test("an empty completion is a failure, not an answer") {
         MockWebServer().use { server ->
-            server.enqueue(
-                MockResponse().setResponseCode(200).setBody(
-                    """{"choices":[{"message":{"content":""},"finish_reason":"length"}]}""",
-                ),
-            )
+            // A length-limited empty reply triggers one retry with lower reasoning effort.
+            // Answer both requests so the test cannot pass just because the retry timed out.
+            repeat(2) {
+                server.enqueue(
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"choices":[{"message":{"content":""},"finish_reason":"length"}]}""",
+                    ),
+                )
+            }
             val client = OpenAiCompatibleClient(
                 ProviderConfig(baseUrl = server.url("/v1/").toString(), apiKey = "test"),
             )
@@ -360,6 +364,7 @@ class OpenAiCompatibleClientNetworkTest : FunSpec({
             }
             error.kind shouldBe DictateApiException.Kind.UNKNOWN
             error.message.orEmpty() shouldContain "finish_reason=length"
+            server.requestCount shouldBe 2
         }
     }
 

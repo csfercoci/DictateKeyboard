@@ -50,5 +50,8 @@ has not reached yet.
   variants stay in the word list, where the engine can no longer correct them.
 
 ## Bundled languages
-English (`en`, from the upstream FlorisBoard dictionary) and German (`de`) ship inside the app; all other
-languages download on demand.
+English (`en`, from the upstream FlorisBoard dictionary) German (`de`) and Romanian (`ro`) ship inside the app. Other languages download on demand.
+
+Romanian is based on the project's [glide-dicts-v1 release](https://github.com/DevEmperor/DictateKeyboard/releases/download/glide-dicts-v1/ro.json)
+(SHA-256 `d37c91834d5944fb6b98a6c2ad5617fe43d3144d165a2ba8d30f34420d9ecef1`).
+The bundled copy normalizes legacy cedillas to comma-below letters and adds common missing words.

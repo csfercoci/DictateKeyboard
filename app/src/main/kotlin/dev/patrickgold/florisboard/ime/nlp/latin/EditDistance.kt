@@ -22,6 +22,21 @@ package dev.patrickgold.florisboard.ime.nlp.latin
  * [AutoCommitGate] are their own objects.
  */
 internal object EditDistance {
+    /** One edit in a folded prefix, leaving a suffix to complete. Avoid allocating per word. */
+    fun isNearPrefix(prefix: String, key: String): Boolean {
+        val n = prefix.length
+        if (key.length <= n) return false
+        var i = 0
+        while (i < n && prefix[i] == key[i]) i++
+        if (i == n) return false
+        val rest = n - i - 1
+        return prefix.regionMatches(i + 1, key, i + 1, rest) || // substitution
+            (rest > 0 && prefix[i] == key[i + 1] && prefix[i + 1] == key[i] &&
+                prefix.regionMatches(i + 2, key, i + 2, rest - 1)) || // transposition
+            (rest > 0 && prefix.regionMatches(i + 1, key, i, rest)) || // extra letter
+            (key.length > n + 1 && prefix.regionMatches(i, key, i + 1, rest + 1)) // missing letter
+    }
+
 
     /** All strings one edit away from [word] (delete / transpose / replace / insert). */
     fun edits1(word: String, alphabet: Set<Char>): Set<String> {

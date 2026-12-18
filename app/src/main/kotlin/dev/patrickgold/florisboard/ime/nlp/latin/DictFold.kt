@@ -74,7 +74,7 @@ object DictFold {
      * lookup/index work for the languages that don't need it, so English and the rest stay on their
      * original code path.
      */
-    fun hasNonTrivialFold(lang: String): Boolean = lang in ARABIC_SCRIPT || lang == FRENCH
+    fun hasNonTrivialFold(lang: String): Boolean = lang in ARABIC_SCRIPT || lang == FRENCH || lang == "ro"
 
     /**
      * The dictionary key for [word] in [lang]. Both the stored words and the typed word go through this,
@@ -83,6 +83,8 @@ object DictFold {
     fun foldKey(lang: String, word: String): String = when {
         lang in ARABIC_SCRIPT -> foldArabic(word)
         lang == FRENCH -> foldFrench(word)
+        // NFD also handles older Romanian cedilla spellings (ş, ţ) and decomposed input.
+        lang == "ro" -> stripAccents(word)
         else -> word.lowercase()
     }
 
@@ -91,13 +93,15 @@ object DictFold {
      * circumflex, diaeresis and cedilla whether the input arrived precomposed or as a combining mark;
      * `œ` and `æ` need their conventional two-letter expansions because Unicode does not decompose them.
      */
-    fun foldFrench(word: String): String = Normalizer.normalize(word, Normalizer.Form.NFD)
+    fun foldFrench(word: String): String = stripAccents(word)
+        .replace("œ", "oe")
+        .replace("æ", "ae")
+
+    private fun stripAccents(word: String): String = Normalizer.normalize(word, Normalizer.Form.NFD)
         .asSequence()
         .filter { it.category != CharCategory.NON_SPACING_MARK }
         .joinToString("")
         .lowercase()
-        .replace("œ", "oe")
-        .replace("æ", "ae")
 
     /**
      * Reduce an Arabic-script word to its lookup key. Also lowercases, because Arabic text is full of

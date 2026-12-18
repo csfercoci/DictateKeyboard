@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 /**
  * Covers the dictionary key folding (issue #265).
  *
- * French and Arabic words must reach their entries from the spellings people can easily type, while every
+ * Romanian, French and Arabic words must reach their entries from the spellings people can easily type, while every
  * other language that already ships a dictionary must fold exactly the way it did before — a change there
  * would silently re-key its word list.
  */
@@ -37,13 +37,43 @@ class DictFoldTest {
     }
 
     @Test
-    fun `only french and arabic script languages fold non-trivially`() {
+    fun `romanian french and arabic script languages fold non-trivially`() {
         for (lang in listOf("ar", "fa", "ur", "ckb")) {
             assertTrue(DictFold.hasNonTrivialFold(lang), lang)
         }
         assertTrue(DictFold.hasNonTrivialFold("fr"))
+        assertTrue(DictFold.hasNonTrivialFold("ro"))
         for (lang in listOf("en", "de", "he", "fa-IR", "", "hi", "bn", "ta")) {
             assertFalse(DictFold.hasNonTrivialFold(lang), lang)
+        }
+    }
+
+    @Test
+    fun `Romanian prefixes match modern legacy and decomposed diacritics`() {
+        assertEquals("scoala", DictFold.foldKey("ro", "ȘCOALĂ"))
+        assertEquals("scoala", DictFold.foldKey("ro", "Şcoala"))
+        assertEquals("tara", DictFold.foldKey("ro", "T\u0326ara\u0306"))
+        assertEquals("invatamant", DictFold.foldKey("ro", "Învăţământ"))
+        assertEquals("œ", DictFold.foldKey("ro", "œ"))
+    }
+
+    @Test
+    fun `Romanian completions are available offline and tolerate one typo`() {
+        assertTrue("ro" in GlideDictionaryCatalog.BUNDLED)
+        assertFalse("ro" in GlideDictionaryCatalog.downloadableLangs)
+        val asset = listOf("src", "app/src").map { java.io.File(it, "main/assets/ime/dict/ro.json") }
+            .first { it.isFile }
+        val words = kotlinx.serialization.json.Json.parseToJsonElement(asset.readText()) as kotlinx.serialization.json.JsonObject
+        for ((prefix, word) in listOf("scoa" to "școală", "multu" to "mulțumesc", "main" to "mâine")) {
+            assertTrue(word in words)
+            assertTrue(DictFold.foldKey("ro", word).startsWith(prefix))
+        }
+        val key = DictFold.foldKey("ro", "mulțumesc")
+        for (prefix in listOf("multy", "mutlu", "multtu", "multm")) {
+            assertTrue(EditDistance.isNearPrefix(prefix, key), prefix)
+        }
+        for (prefix in listOf("multu", "mutly", "multumesc", "multumescx")) {
+            assertFalse(EditDistance.isNearPrefix(prefix, key), prefix)
         }
     }
 

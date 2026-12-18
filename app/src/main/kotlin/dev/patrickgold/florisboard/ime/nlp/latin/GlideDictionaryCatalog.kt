@@ -78,7 +78,6 @@ object GlideDictionaryCatalog {
         GlideDict("nn", "Norwegian Nynorsk", "$REL/nn.json", 625614, "6c598984d37f6ad72508a39d5beec272e62e5782f18f00b1a8ce7009d936baca"),
         GlideDict("pl", "Polish · Polski", "$REL/pl.json", 1401161, "64aa7f4e1ace255c57c3c79a6d282c3511cc4721f7d4b53fc7a9b53916334531"),
         GlideDict("pt", "Portuguese · Português", "$REL/pt.json", 1149100, "42310d6ea7d3f456baa8facda220060892bdbb7c32973a5478e21d05f4e6f991"),
-        GlideDict("ro", "Romanian · Română", "$REL/ro.json", 880168, "d37c91834d5944fb6b98a6c2ad5617fe43d3144d165a2ba8d30f34420d9ecef1"),
         GlideDict("ru", "Russian · Русский", "$REL/ru.json", 1912571, "1fde7e3821f5b24a11dda8d57fe0eeabb4c2549812c7b431debe3c3a0563177b"),
         GlideDict("sk", "Slovak · Slovenčina", "$REL/sk.json", 1211954, "b8dc78366cd0040fc4fa3c5ee06cdf650d9b12aff36c2b0317ba1def92a7d1d4"),
         GlideDict("sl", "Slovenian · Slovenščina", "$REL/sl.json", 1180769, "6fb51d930483c98a55610241aa9e7ef6f75e46e28e1498740716226f23e11fd4"),
@@ -92,7 +91,7 @@ object GlideDictionaryCatalog {
     )
 
     /** Languages whose dictionary ships inside the APK (ime/dict/<lang>.json) and needs no download. */
-    val BUNDLED = setOf("en", "de")
+    val BUNDLED = setOf("en", "de", "ro")
 
     fun forLang(lang: String): GlideDict? =
         all.firstOrNull { it.lang.equals(lang, ignoreCase = true) }

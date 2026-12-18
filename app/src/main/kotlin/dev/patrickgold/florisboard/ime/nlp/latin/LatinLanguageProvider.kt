@@ -317,7 +317,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
     // Fold keys aligned with rankedWordsByLang, for languages whose lookup spelling differs (issue #265).
     private val rankedFoldKeysByLang = guardedByLock { mutableMapOf<String, List<String>>() }
 
-    // Languages that ship a bundled ime/dict/<lang>.json (currently just English), listed once.
+    // Languages that ship a bundled ime/dict/<lang>.json (English, German and Romanian), listed once.
     private val bundledDictLangs: Set<String> by lazy {
         runCatching {
             appContext.assets.list("ime/dict")
@@ -373,10 +373,10 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         GlideDictionaryManager.ensureDownloaded(appContext, lang, dictBundled = lang in bundledDictLangs)
     }
 
-    /** Raw JSON for [lang]: a downloaded dictionary takes precedence over the bundled asset. */
+    /** Prefer the bundled Romanian list over older downloads missing common diacritics. */
     private fun readDict(lang: String): String {
         val downloaded = GlideDictionaryManager.dictFile(appContext, lang)
-        return if (downloaded.isFile && downloaded.length() > 0) {
+        return if (lang != "ro" && downloaded.isFile && downloaded.length() > 0) {
             downloaded.readText()
         } else {
             appContext.assets.readText("ime/dict/$lang.json")
@@ -1232,7 +1232,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // appear only as an ordinary prefix completion and never be committed automatically, exactly the
         // failure the German noun block further down exists to undo.
         //
-        // Correctly spelled words are untouched by construction: `forms.none { it == word }` is false for
+        // Correctly spelled words are untouched by construction: `forms.none { it.equals(word, ignoreCase = true) }` is false for
         // ou, a, cote and every other word that is itself in the dictionary, so the block never fires on
         // them. It only ever offers something for a spelling the language does not have.
         //
@@ -1242,7 +1242,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         if (DictFold.hasNonTrivialFold(index.lang) && word.length >= 2) {
             val key = index.fold(word)
             val forms = index.formsOf(key)
-            if (forms.isNotEmpty() && forms.none { it == word }) {
+            if (forms.isNotEmpty() && forms.none { it.equals(word, ignoreCase = true) }) {
                 // Keep the typed spelling tappable and left-most so the restoration can be bypassed (#150).
                 out[TYPED_WORD_KEY + key] = WordSuggestionCandidate(
                     text = word, confidence = 1.0, isEligibleForAutoCommit = false, sourceProvider = this,
@@ -1487,6 +1487,28 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // is left to offer, so they go in rather than being dropped for want of a rank to sit at.
         addPersonalDownTo(0)
         addLearnedDownTo(0)
+
+        // Fill unused slots after exact and personal matches. A partial word is never a
+        // safe automatic replacement, even when only one longer spelling matches.
+        if (index.lang == "ro" && rankedKeys != null && out.size < completionCap &&
+            !isKnown && foldedPrefix.length >= 4 && foldedPrefix.all { it.isLetter() }
+        ) {
+            for ((rank, key) in rankedKeys.withIndex()) {
+                if (out.size >= completionCap) break
+                if (!EditDistance.isNearPrefix(foldedPrefix, key)) continue
+                val dictWord = ranked[rank]
+                val text = cased(dictWord)
+                out.putIfAbsent(
+                    text.lowercase(),
+                    WordSuggestionCandidate(
+                        text = text,
+                        confidence = (data[dictWord] ?: 0) / 255.0,
+                        isEligibleForAutoCommit = false,
+                        sourceProvider = this,
+                    ),
+                )
+            }
+        }
 
         // Spelling fixes for an unknown word — now surfaced even when there are prefix completions of the
         // typo (issue #212), so a missing apostrophe/hyphen or other slip is offered (whats → what's)
