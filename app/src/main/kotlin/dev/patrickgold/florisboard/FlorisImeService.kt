@@ -632,7 +632,11 @@ class FlorisImeService : LifecycleInputMethodService() {
         flogInfo(LogTopic.IMS_EVENTS) {
             "Received inline suggestions response with ${inlineSuggestions.size} suggestion(s) provided."
         }
-        return NlpInlineAutofill.showInlineSuggestions(this, inlineSuggestions)
+        return NlpInlineAutofill.showInlineSuggestions(
+            this,
+            inlineSuggestions,
+            hostStyle = themeManager.createInlineSuggestionUiStyleBundle(this),
+        )
     }
 
     override fun onComputeInsets(outInsets: Insets?) {
