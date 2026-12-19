@@ -23,5 +23,13 @@ Branch: `copilot/implementare-android-15-voice-optimization`
 - **Tests**
   - Extended `RomanianPredictionTest.kt` with dictionary quality assertions and unit tests for the newly added Romanian phrases.
 
+### Also on this branch vs. `main`
+- **Soniox realtime streaming optimizations** (`9bcbddb`, `16a5dd1`) — microphone reads in up to 20 ms chunks, TCP `TCP_NODELAY` on realtime sockets, skipping unchanged hypotheses, coalescing queued previews, and first-response timing.
+- **Romanian local STT model — SpeD ParakeetRo 110M** (`97bd999`, `18015b9`) — NeMo CTC support, pinned graph/weights/vocabulary verification, and required Sherpa metadata.
+- **Offline Romanian prediction & completion** (`1ae07fd`, `77e187a`, `6af6e0c`, `ae590da`) — bundled `ro.json`, `ro_bigrams.txt` (150k), and `ro_trigrams.txt` (100k), background preloading, faster accent folding, typo-tolerant offline completion, and initial conversational phrase prioritization.
+- **Android inline autofill improvements** (`20b550c`) — improved inline chip inflation/fallback styling and opt-in local contact suggestions.
+- **Android 15 voice endpointing & Smart Turn backend** (`3156711`–`8473392`) — recognition silence/endpoint hint handling, optional no-speech-timeout extra, and Qualcomm QNN preference before NNAPI fallback.
+- **GitHub Actions Android Build CI** (`10e562f`, `1f080f9`, `32e3a04`) — SDK provisioning, missing native dependency builds (sherpa-onnx, Bergamot ARM64), debug APK signing, and artifact uploads.
+
 ### Download
 - Download the signed debug APK artifact (`app-debug-apk`) from the **Android Build** workflow run on GitHub Actions.
