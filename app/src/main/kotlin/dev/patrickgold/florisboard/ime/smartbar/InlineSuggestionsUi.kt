@@ -29,7 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -37,8 +37,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.res.dimensionResource
@@ -49,20 +51,35 @@ import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.ime.nlp.NlpInlineAutofillSuggestion
 import dev.patrickgold.florisboard.ime.popup.GlobalStateNumPopupsShowing
 import dev.patrickgold.florisboard.ime.theme.FlorisImeUi
+import dev.patrickgold.florisboard.lib.ext.ExtensionComponentName
 import dev.patrickgold.florisboard.lib.toIntOffset
 import org.florisboard.lib.compose.florisHorizontalScroll
 import org.florisboard.lib.snygg.SnyggSinglePropertySet
 import org.florisboard.lib.snygg.ui.rememberSnyggThemeQuery
 
-val InlineSuggestionsChipMargin = PaddingValues(horizontal = 3.dp, vertical = 3.dp)
+val InlineSuggestionsChipMargin = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
 
-var CachedInlineSuggestionsChipStyleSet: SnyggSinglePropertySet? = null
+internal data class CachedInlineSuggestionsThemeStyle(
+    val themeName: ExtensionComponentName,
+    val accentColor: Color,
+    val chipStyleSet: SnyggSinglePropertySet,
+    val windowStyleSet: SnyggSinglePropertySet,
+)
+
+@Volatile
+internal var CachedInlineSuggestionsStyle: CachedInlineSuggestionsThemeStyle? = null
 
 @Composable
-fun InlineSuggestionsStyleCache() {
+fun InlineSuggestionsStyleCache(themeName: ExtensionComponentName, accentColor: Color) {
     val chipStyleSet = rememberSnyggThemeQuery(FlorisImeUi.InlineAutofillChip.elementName)
-    LaunchedEffect(chipStyleSet) {
-        CachedInlineSuggestionsChipStyleSet = chipStyleSet
+    val windowStyleSet = rememberSnyggThemeQuery(FlorisImeUi.Window.elementName)
+    SideEffect {
+        CachedInlineSuggestionsStyle = CachedInlineSuggestionsThemeStyle(
+            themeName = themeName,
+            accentColor = accentColor,
+            chipStyleSet = chipStyleSet,
+            windowStyleSet = windowStyleSet,
+        )
     }
 }
 
@@ -77,12 +94,14 @@ fun InlineSuggestionsUi(
     val isZOrderedOnTop by remember { derivedStateOf { numPopupsShowing == 0 } }
 
     Row(
-        modifier
+        modifier = modifier
             .fillMaxSize()
             .florisHorizontalScroll(
                 state = scrollState,
                 scrollbarHeight = CandidatesRowScrollbarHeight,
-            ),
+            )
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         for (inlineSuggestion in inlineSuggestions) {
             val suggestionView = inlineSuggestion.view ?: continue
@@ -95,8 +114,8 @@ fun InlineSuggestionsUi(
                 val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
                 AndroidView(
                     modifier = Modifier
-                        .onGloballyPositioned { chipPos = it.positionInParent().toIntOffset() }
                         .padding(InlineSuggestionsChipMargin)
+                        .onGloballyPositioned { chipPos = it.positionInParent().toIntOffset() }
                         .clip(shape),
                     factory = {
                         // These views are made by the autofill service, not here, so this factory
@@ -108,7 +127,6 @@ fun InlineSuggestionsUi(
                     },
                     update = { view ->
                         view.isZOrderedOnTop = isZOrderedOnTop
-                        // TODO scroll clip can probably also be done in Jetpack Compose
                         val position = chipPos
                         if (position == null || scrollState.viewportSize == 0 || view.width == 0) {
                             view.clipBounds = null
@@ -117,13 +135,18 @@ fun InlineSuggestionsUi(
                         }
                         val xMin = scrollState.value
                         val xMax = scrollState.value + scrollState.viewportSize
-                        view.clipBounds = android.graphics.Rect(
-                            (xMin - position.x).coerceAtLeast(0),
-                            0,
-                            (xMax - position.x).coerceAtMost(view.width),
-                            view.height,
-                        )
-                        view.visibility = if (view.clipBounds.isEmpty) View.INVISIBLE else View.VISIBLE
+                        if (xMin <= position.x && position.x + view.width <= xMax) {
+                            view.clipBounds = null
+                            view.visibility = View.VISIBLE
+                        } else {
+                            view.clipBounds = android.graphics.Rect(
+                                (xMin - position.x).coerceAtLeast(0),
+                                0,
+                                (xMax - position.x).coerceAtMost(view.width),
+                                view.height,
+                            )
+                            view.visibility = if (view.clipBounds.isEmpty) View.INVISIBLE else View.VISIBLE
+                        }
                     },
                 )
             }

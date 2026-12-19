@@ -16,6 +16,7 @@
 
 package org.florisboard.lib.color
 
+import android.content.Context
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.material3.ColorScheme
@@ -79,6 +80,16 @@ fun systemAccentOrDefault(default: Color): Color {
         else -> {
             default
         }
+    }
+}
+
+fun resolveSystemAccentOrDefault(context: Context, default: Color): Color {
+    return when {
+        default.isUnspecified && AndroidVersion.ATLEAST_API31_S -> {
+            Color(context.resources.getColor(android.R.color.system_accent1_500, context.theme))
+        }
+        default.isUnspecified -> DEFAULT_GREEN
+        else -> default
     }
 }
 

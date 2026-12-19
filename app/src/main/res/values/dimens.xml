@@ -5,18 +5,22 @@
 
     <dimen name="suggestions_chip_corner_radius">32dp</dimen>
 
-    <dimen name="suggestion_chip_bg_padding_start">7dp</dimen>
+    <dimen name="suggestion_chip_bg_padding_start">11dp</dimen>
     <dimen name="suggestion_chip_bg_padding_top">0dp</dimen>
-    <dimen name="suggestion_chip_bg_padding_end">7dp</dimen>
+    <dimen name="suggestion_chip_bg_padding_end">11dp</dimen>
     <dimen name="suggestion_chip_bg_padding_bottom">0dp</dimen>
 
-    <dimen name="suggestion_chip_fg_title_margin_start">4dp</dimen>
+    <dimen name="suggestion_single_icon_chip_padding">7dp</dimen>
+    <dimen name="suggestion_chip_icon_size">18dp</dimen>
+    <dimen name="suggestion_chip_element_gap">6dp</dimen>
+
+    <dimen name="suggestion_chip_fg_title_margin_start">0dp</dimen>
     <dimen name="suggestion_chip_fg_title_margin_top">0dp</dimen>
-    <dimen name="suggestion_chip_fg_title_margin_end">4dp</dimen>
+    <dimen name="suggestion_chip_fg_title_margin_end">0dp</dimen>
     <dimen name="suggestion_chip_fg_title_margin_bottom">0dp</dimen>
 
-    <dimen name="suggestion_chip_fg_subtitle_margin_start">4dp</dimen>
+    <dimen name="suggestion_chip_fg_subtitle_margin_start">6dp</dimen>
     <dimen name="suggestion_chip_fg_subtitle_margin_top">0dp</dimen>
-    <dimen name="suggestion_chip_fg_subtitle_margin_end">4dp</dimen>
+    <dimen name="suggestion_chip_fg_subtitle_margin_end">0dp</dimen>
     <dimen name="suggestion_chip_fg_subtitle_margin_bottom">0dp</dimen>
 </resources>

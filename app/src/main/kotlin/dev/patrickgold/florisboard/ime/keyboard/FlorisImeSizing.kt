@@ -187,8 +187,9 @@ fun ProvideKeyboardRowBaseHeight(content: @Composable () -> Unit) {
             InlineSuggestionsChipMargin.calculateBottomPadding()
         NlpInlineAutofill.suggestionsChipHeightPx = with(density) {
             // Never let the chip height go negative (margins can exceed a small Smartbar row): a negative
-            // size crashes InlineSuggestion.inflate() (issue #145).
-            (smartbarRowHeight - marginV).coerceAtLeast(0.dp).roundToPx()
+            // size crashes InlineSuggestion.inflate() (issue #145). Also keep compact rows at >= 28dp when possible.
+            val minChipHeight = minOf(28.dp, smartbarRowHeight)
+            (smartbarRowHeight - marginV).coerceAtLeast(minChipHeight).coerceAtLeast(0.dp).roundToPx()
         }
     }
 

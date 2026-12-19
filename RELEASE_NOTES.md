@@ -1,5 +1,23 @@
 # Release Notes
 
+## v6.5.4 (versionCode 147)
+
+Branch: `copilot/implementare-android-15-voice-optimization`
+
+### Highlights
+- **Inline autofill pill UI & theme integration (`ThemeManager`, `InlineSuggestionsUi`, `FlorisImeTheme`, `FlorisImeSizing`, `lib/snygg`, `lib/color`)**
+  - Fixed cold-start and theme-switch cache misses by moving `InlineSuggestionsStyleCache` into `FlorisImeTheme` (synchronous `SideEffect`) and adding a non-Composable `querySnyggStylesheet` fallback so chips match the active keyboard theme (`Dictate Deep`, `Dictate Sand`, `Dictate Glass`, `Pure Night`, high-contrast, Material You) on the very first request instead of falling back to hardcoded gray.
+  - Added dedicated light/dark and high-contrast pill background drawables (`inline_autofill_chip_bg.xml`, `inline_autofill_chip_bg_dark.xml`, `inline_autofill_chip_bg_contrast.xml`, `inline_autofill_chip_bg_contrast_dark.xml`) using `BlendMode.MODULATE` (light) and `BlendMode.SRC_ATOP` (dark) so fills stay exact, borders remain crisp, and ripples render cleanly.
+  - Flattened translucent chip surfaces (e.g., `Dictate Glass Clear`) against the window surface so light text remains legible on an opaque pill.
+  - Balanced pill proportions and spacing: `6dp` vertical margin, `11dp` horizontal chip padding, dedicated `7dp` single-icon chip padding, `18dp` fitted icons with symmetric `6dp` gaps, `sans-serif-medium` `14sp` titles / `12.5sp` subtitles (opaque in high-contrast themes), `28dp` minimum height clamp on compact rows, vertical centering, and fixed `onGloballyPositioned` modifier ordering for accurate horizontal scroll clipping.
+- **Tests**
+  - Added `InlineAutofillStyleTest.kt` verifying visual resolution and fill/border math across light, dark, translucent glass, and high-contrast themes.
+
+### Download
+- Download the signed debug APK artifact (`app-debug-apk`) from the **Android Build** workflow run on GitHub Actions.
+
+---
+
 ## v6.5.3 (versionCode 146)
 
 Branch: `copilot/implementare-android-15-voice-optimization`

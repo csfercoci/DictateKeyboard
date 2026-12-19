@@ -16,6 +16,7 @@
 
 package org.florisboard.lib.snygg.ui
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.takeOrElse
 import com.materialkolor.dynamicColorScheme
 import kotlinx.coroutines.runBlocking
 import org.florisboard.lib.color.MaterialYouFlags
+import org.florisboard.lib.color.resolveSystemAccentOrDefault
 import org.florisboard.lib.color.systemAccentOrDefault
 import org.florisboard.lib.snygg.CompiledFontFamilyData
 import org.florisboard.lib.snygg.SnyggQueryAttributes
@@ -203,6 +205,47 @@ fun ProvideSnyggTheme(
         ProvideSnyggStyle("root", rootAttributes, SnyggSelector.NONE) {
             content()
         }
+    }
+}
+
+fun querySnyggStylesheet(
+    context: Context,
+    stylesheet: SnyggStylesheet,
+    elementNames: List<String>,
+    dynamicAccentColor: Color = Color.Unspecified,
+    materialYouFlags: MaterialYouFlags = MaterialYouFlags(),
+): Map<String, SnyggSinglePropertySet> {
+    val accent = resolveSystemAccentOrDefault(context, dynamicAccentColor)
+    val (colorPalette, contrastLevel, specVersion) = materialYouFlags
+    val lightScheme = dynamicColorScheme(
+        primary = accent,
+        isDark = false,
+        style = colorPalette,
+        contrastLevel = contrastLevel.value,
+        specVersion = specVersion,
+    )
+    val darkScheme = dynamicColorScheme(
+        primary = accent,
+        isDark = true,
+        style = colorPalette,
+        contrastLevel = contrastLevel.value,
+        specVersion = specVersion,
+    )
+    val compiled = SnyggTheme.compileFrom(
+        stylesheet = stylesheet,
+        accentColor = dynamicAccentColor.takeIf { it.isSpecified },
+    )
+    val emptyParent = SnyggSinglePropertySet()
+    return elementNames.associateWith { name ->
+        compiled.query(
+            elementName = name,
+            attributes = emptyMap(),
+            selector = SnyggSelector.NONE,
+            parentStyle = emptyParent,
+            dynamicLightColorScheme = lightScheme,
+            dynamicDarkColorScheme = darkScheme,
+            fontSizeMultiplier = 1.0f,
+        )
     }
 }
 

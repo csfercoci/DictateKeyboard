@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
+import dev.patrickgold.florisboard.ime.smartbar.InlineSuggestionsStyleCache
 import dev.patrickgold.florisboard.ime.window.LocalWindowController
 import dev.patrickgold.florisboard.keyboardManager
 import dev.patrickgold.florisboard.themeManager
@@ -74,9 +75,11 @@ fun FlorisImeTheme(content: @Composable () -> Unit) {
                 fontSizeMultiplier = fontScale,
                 assetResolver = assetResolver,
                 rootAttributes = attributes,
-                content = content,
-                materialYouFlags = activeThemeInfo.config.materialYouFlags
-            )
+                materialYouFlags = activeThemeInfo.config.materialYouFlags,
+            ) {
+                InlineSuggestionsStyleCache(activeThemeInfo.name, accentColor)
+                content()
+            }
         }
     }
 }
