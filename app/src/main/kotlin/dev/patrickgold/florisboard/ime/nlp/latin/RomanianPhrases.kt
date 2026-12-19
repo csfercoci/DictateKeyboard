@@ -45,7 +45,7 @@ internal object RomanianPhrases {
         "hai să" to listOf("vedem", "ne", "vorbim"),
         "să ne" to listOf("vedem", "auzim", "întâlnim"),
         "ne putem" to listOf("vedea", "întâlni", "auzi"),
-        "ne vedem" to listOf("mâine", "azi", "diseară"),
+        "ne vedem" to listOf("mâine", "azi"),
         "ne auzim" to listOf("mai", "mâine", "diseară"),
         "vorbim" to listOf("mai", "mâine", "diseară"),
         "te sun" to listOf("imediat", "mai", "diseară"),
