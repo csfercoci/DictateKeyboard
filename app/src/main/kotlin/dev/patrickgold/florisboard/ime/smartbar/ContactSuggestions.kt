@@ -99,11 +99,16 @@ internal fun contactOffers(inline: Boolean = false): List<ContactOffer> {
             }
             matches.map { row ->
                 ContactOffer(WordSuggestionCandidate(row.value, row.name.takeIf { it.isNotBlank() && it != row.value })) {
+                    val currentContent = editor.activeContent
+                    val liveBefore = editor.textBeforeCursorFromEditor(query.prefix.length)
+                    val prefixMatches = liveBefore?.equals(query.prefix) ?: (
+                        currentContent.textBeforeSelection.endsWith(query.prefix) &&
+                            currentContent.textAfterSelection == content.textAfterSelection
+                    )
                     if (!keyboard.fieldTakesKeys && editor.activeInfo.base === info.base &&
                         !keyboard.activeState.isIncognitoMode && !editor.activeInfo.imeOptions.flagNoPersonalizedLearning &&
                         prefs.suggestion.contactSuggestions.get() && prefs.suggestion.enabled.get() &&
-                        context.canReadContacts() && editor.activeContent == content &&
-                        editor.textBeforeCursorFromEditor(query.prefix.length) == query.prefix
+                        context.canReadContacts() && !currentContent.selection.isSelectionMode && prefixMatches
                     ) {
                         editor.replaceTextBeforeCursor(query.prefix.length, row.value)
                     }

@@ -122,10 +122,12 @@ internal fun CandidatesRow(modifier: Modifier = Modifier, contacts: List<Contact
     val showSelectionCounter = rememberSelectionCounterVisible()
     val ordinary by nlpManager.activeCandidatesFlow.collectAsState()
     val candidates = if (contacts.isEmpty()) ordinary else buildList {
+        val contactTexts = contacts.mapTo(mutableSetOf()) { it.candidate.text.toString().lowercase() }
+        val filteredOrdinary = ordinary.filterNot { it.text.toString().lowercase() in contactTexts }
         val first = if (contacts.first().candidate.secondaryText == null) 1 else 0
-        addAll(ordinary.take(first))
+        addAll(filteredOrdinary.take(first))
         addAll(contacts.map { it.candidate })
-        addAll(ordinary.drop(first))
+        addAll(filteredOrdinary.drop(first))
     }.distinctBy { it.text.toString().lowercase() }
     val displayMode = if (contacts.isEmpty()) preferredMode else CandidatesDisplayMode.DYNAMIC_SCROLLABLE
     // Read once per composition instead of a synchronous pref get() per candidate on every keystroke

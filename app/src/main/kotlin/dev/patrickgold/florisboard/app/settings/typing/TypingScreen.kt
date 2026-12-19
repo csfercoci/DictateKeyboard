@@ -35,13 +35,18 @@ import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material3.Card
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.settings.search.settingsSearchAnchor
 import dev.patrickgold.florisboard.app.LocalNavController
@@ -91,12 +96,27 @@ fun TypingScreen() = FlorisScreen {
                 summary = stringRes(R.string.pref__suggestion__enabled__summary),
             )
             val context = LocalContext.current
+            val lifecycleOwner = LocalLifecycleOwner.current
             val scope = rememberCoroutineScope()
             val contactsEnabled by prefs.suggestion.contactSuggestions.collectAsState()
-            val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                scope.launch { prefs.suggestion.contactSuggestions.set(granted) }
+            var granted by remember(context) {
+                mutableStateOf(
+                    context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED,
+                )
             }
-            val granted = context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+            DisposableEffect(lifecycleOwner, context) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        granted = context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
+                granted = isGranted
+                scope.launch { prefs.suggestion.contactSuggestions.set(isGranted) }
+            }
             Preference(
                 icon = Icons.Default.Contacts,
                 modifier = Modifier.settingsSearchAnchor("contact_suggestions_title"),

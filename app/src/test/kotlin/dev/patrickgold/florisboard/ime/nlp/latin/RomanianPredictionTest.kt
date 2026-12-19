@@ -71,4 +71,22 @@ class RomanianPredictionTest {
         assertNull(RomanianPhrases.completion(context, "ma", emptySet()))
         assertNull(RomanianPhrases.completion(context, "x", keys))
     }
+
+    @Test
+    fun `bundled Romanian dictionary excludes malformed hyphenated entries and legacy cedillas`() {
+        val text = EvalKeyboard.dictFile("ro.json").readText()
+        assertTrue(listOf('ş', 'ţ', 'Ş', 'Ţ').none { it in text }, "Legacy cedilla found in ro.json")
+        val words = Regex("\"([^\"]+)\":").findAll(text).map { it.groupValues[1] }.toSet()
+        for (invalid in listOf(
+            "ș-a", "s-ă", "sa-ti", "ti-am", "să-ti", "intr-o",
+            "învată-mă", "saruta-l", "toarna-mi", "street-ul", "p-ăla",
+            "la-l", "oh-oh", "mm-hmm", "bucurești",
+            "sase", "sai", "masurile", "zahar", "împuscat", "împuscata",
+        )) {
+            assertTrue(invalid !in words, "Invalid entry '$invalid' should not be in ro.json")
+        }
+        for (valid in listOf("s-a", "într-o", "să-ți", "mulțumesc", "București", "d-na", "d-le", "șase", "săi", "măsurile", "zahăr")) {
+            assertTrue(valid in words, "Valid entry '$valid' must remain in ro.json")
+        }
+    }
 }
