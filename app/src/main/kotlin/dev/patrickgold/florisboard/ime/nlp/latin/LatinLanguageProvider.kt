@@ -1619,13 +1619,22 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 )
             }
             // A word the user's other keyboard language writes exactly so is theirs (#190): with English
-            // beside Polish, `slow` and `sad` must not become słów and sąd.
-            val restorations =
-                if (forms.isNotEmpty() && !typedIsForm && !ownSpelling && !isWordInAnotherLanguage(word, subtype)) {
-                    AccentRestoration.restorations(index.lang, word, forms, evidence)
+            // beside Polish, `slow` and `sad` must not become słów and sąd. The curated Romanian
+            // spellings stand above that guard (see [RomanianAccents]): `si` typed with English beside
+            // Romanian is `și` far more often than it is anything else.
+            val curated =
+                if (!typedIsForm && !ownSpelling && index.fold(word) == word.lowercase()) {
+                    RomanianAccents.spellingOf(key)
                 } else {
-                    emptyList()
+                    null
                 }
+            val restorations = when {
+                curated != null && (forms.isEmpty() || isWordInAnotherLanguage(word, subtype)) ->
+                    listOf(curated)
+                forms.isNotEmpty() && !typedIsForm && !ownSpelling && !isWordInAnotherLanguage(word, subtype) ->
+                    AccentRestoration.restorations(index.lang, word, forms, evidence)
+                else -> emptyList()
+            }
             // The usual floor for a silent swap, except where the restoration was measured without one.
             val restoreFloor =
                 if (index.lang in AccentRestoration.LANGS) AccentRestoration.MIN_FREQ else AUTOCORRECT_MIN_FREQ
@@ -1638,7 +1647,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 // showing them all at the most frequent one's confidence would flatten that order away.
                 val data = wordDataFor(subtype)
                 restorations.forEachIndexed { i, form ->
-                    val freq = data[form] ?: index.freq[key] ?: 0
+                    val freq = data[form] ?: index.freq[key] ?: RomanianAccents.freqFor(form)
                     out.putIfAbsent(
                         form.lowercase(),
                         WordSuggestionCandidate(
@@ -1787,7 +1796,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
 
         // Whether the composed word is valid in any of the user's keyboard languages (multilingual, #190);
         // computed up front because it also decides whether to reserve strip slots for spelling fixes.
-        val isKnown = isKnownWord(word, subtype)
+        // A curated Romanian spelling counts as known even where the dictionary does not carry it (see
+        // [RomanianAccents]): typed `deși` is no typo to fix.
+        val isKnown = isKnownWord(word, subtype) || RomanianAccents.isCuratedSpelling(word)
         // Whether this word is a candidate for a spelling fix at all. One value rather than the same
         // conditions written twice, because the block that corrects and the slots reserved *for* correcting
         // have to agree — the digit rule (issue #309) was easy to add to one of them and forget in the other.
@@ -2070,6 +2081,28 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // that carries a digit.
         if (mayCorrect) {
             currentCoroutineContext().ensureActive()
+            // Two words glued by a space that landed on the letter beside the bar (c, v, b, n, m on the
+            // row above it): `facvasta` is `fac asta`. Offered first and taken by Space first — a split
+            // beats every spelling fix, and being in the strip before `hadCandidatesBefore` is read keeps
+            // the fixers from claiming the silent swap as well.
+            val split = WordSplit.split(
+                word,
+                freqOf = { candidate -> index.freq[index.fold(candidate)] ?: RomanianAccents.freqFor(candidate) },
+                isKnown = { candidate ->
+                    isKnownWord(candidate, subtype) || RomanianAccents.isCuratedSpelling(candidate)
+                },
+            )
+            if (split != null) {
+                out["split:$word"] = WordSuggestionCandidate(
+                    text = split,
+                    confidence = 0.95,
+                    // Unlike the spelling fixes this has no tap evidence to weigh: a missing space is not
+                    // a near-miss. Kept off CAUTIOUS, which asks not to be surprised.
+                    isEligibleForAutoCommit = autoCorrectOn &&
+                        prefs.correction.autoCorrectStrength.get() != AutoCorrectStrength.CAUTIOUS,
+                    sourceProvider = this,
+                )
+            }
             val hadCandidatesBefore = out.isNotEmpty() // German restoration and/or prefix completions
             val prevWord = previousWordOf(content, index)
             val bigrams = if (prevWord != null) bigramsFor(subtype) else NgramIndex.EMPTY
@@ -2133,7 +2166,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             // half-typed (no dictionary word extends it). Otherwise a word like "Dads", which is left alone
             // precisely because it looks deliberate, never appears in the strip at all, so there is nothing
             // to long-press to teach it (issue #241).
-            if (corrections.isNotEmpty() && (allowAutoCommit || !hadCandidatesBefore)) {
+            if (corrections.isNotEmpty() && (allowAutoCommit || !hadCandidatesBefore || split != null)) {
                 out.putIfAbsent(
                     word.lowercase(),
                     WordSuggestionCandidate(

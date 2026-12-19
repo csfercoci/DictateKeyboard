@@ -1,5 +1,29 @@
 # Release Notes
 
+## v6.5.6 (versionCode 149)
+
+Branch: `copilot/implementare-android-15-voice-optimization`
+
+### Highlights
+- **Words glued by a missed space get split (`WordSplit`, `LatinLanguageProvider`)**
+  - When the space press lands on `c`, `v`, `b`, `n` or `m` instead and two words run together — `facvasta` — the word is split at the stray letter into two dictionary words and offered as `fac asta`, and taken silently on Space at BALANCED and AGGRESSIVE (CAUTIOUS only offers it).
+  - The three readings of a stray letter (it was the space, it starts the right word, it ends the left word) are weighed by the frequencies of both sides, so `suntbun` becomes `sunt un` and `numai` becomes `nu mai`.
+  - The split wins over every spelling fix, and the glued word itself stays tappable beside it. Works for Romanian and English, both on QWERTY.
+- **Romanian accents even beside English words (`RomanianAccents`, `LatinLanguageProvider`)**
+  - The foreign-language guard (kept for Polish issue #190) used to block a Romanian restore whenever the bare spelling is also an English or German word: `si`, `in`, `daca`, `tau`, `il`, `isi` and about thirty more now restore to `și`, `în`, `dacă`, `tău`, `îl`, `își` even with English typing enabled alongside.
+  - About a hundred words missing from the bundled dictionary (`deși`, `populație`, `același`, `șofer`, `sunteți`, `câți`, `președinte`, …) are supplied by a curated list: they restore, count as known, and stop being offered "corrections".
+  - Curation keeps the safety rails: bare spellings that are Romanian words (`sa`, `ca`, `fata`) still wait for the sentence, and proper nouns (`Jack`, `New`) and English words (`is`, `cream`) are never touched.
+- **Tests**
+  - Added `WordSplitTest.kt`: the split at the stray letter, the frequency tiebreak, casing kept, and the rejected shapes (single-letter sides, non-stray letters, no dictionary word).
+  - Added `RomanianAccentsTest.kt`: what the list restores and what it leaves alone, that it never collides with a dictionary key, and that its frequency is above the auto-commit floor.
+- **Version**
+  - `projectVersionCode` 148 → 149, `projectVersionName` 6.5.5 → 6.5.6.
+
+### Download
+- Download the signed debug APK artifact (`app-debug-apk`) from the **Android Build** workflow run on GitHub Actions.
+
+---
+
 ## v6.5.5 (versionCode 148)
 
 Branch: `copilot/implementare-android-15-voice-optimization`
