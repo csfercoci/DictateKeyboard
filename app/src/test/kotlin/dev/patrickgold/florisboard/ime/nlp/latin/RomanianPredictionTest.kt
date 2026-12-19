@@ -85,8 +85,21 @@ class RomanianPredictionTest {
         )) {
             assertTrue(invalid !in words, "Invalid entry '$invalid' should not be in ro.json")
         }
-        for (valid in listOf("s-a", "într-o", "să-ți", "mulțumesc", "București", "d-na", "d-le", "șase", "săi", "măsurile", "zahăr")) {
+        for (valid in listOf(
+            "s-a", "într-o", "să-ți", "mulțumesc", "București", "d-na", "d-le",
+            "șase", "săi", "măsurile", "zahăr", "poți", "ușoară", "liniștit", "liniștită",
+        )) {
             assertTrue(valid in words, "Valid entry '$valid' must remain in ro.json")
         }
+    }
+
+    @Test
+    fun `expanded everyday Romanian phrases return natural continuations`() {
+        assertEquals(listOf("ani"), RomanianPhrases.suggestions(listOf("la", "multi")).values.toList())
+        assertEquals(listOf("problema", "grija"), RomanianPhrases.suggestions(listOf("nicio")).keys.toList())
+        assertEquals(listOf("tarziu"), RomanianPhrases.suggestions(listOf("vorbim", "mai")).keys.toList())
+        assertEquals(listOf("semn", "mesaj", "telefon"), RomanianPhrases.suggestions(listOf("da-mi", "un")).values.toList())
+        assertEquals("poți", RomanianPhrases.suggestions(listOf("spune-mi", "daca")).values.toList()[1])
+        assertEquals(listOf("ajungi", "ești", "poți"), RomanianPhrases.suggestions(listOf("anunta-ma", "cand")).values.toList())
     }
 }
