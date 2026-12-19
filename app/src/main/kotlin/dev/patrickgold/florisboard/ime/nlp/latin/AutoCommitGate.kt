@@ -52,6 +52,22 @@ package dev.patrickgold.florisboard.ime.nlp.latin
  * perturbing tap coordinates, so the "landed squarely on the wrong key" population was absent from the
  * evaluation set by construction, and the rule that came out of it rejects exactly that population.
  * Whenever this rule is touched again, run that test and read **all three** columns.
+ *
+ * The same populations split by word length, because one dead-centre slip costs 1.0 whatever the word's
+ * length and a per-tap rule is therefore strictest on short words — 0.33 per tap over three letters,
+ * 0.25 over four:
+ *
+ * ```
+ * rule                       3 letters: fixed · →third word     4+ letters: fixed · →third word · correct broken
+ * mean  ≤ 0.30 (BALANCED)              0 / 58  ·  2 / 143               776 / 1384  ·  95 / 4099  ·  0.47 %
+ * mean  ≤ 0.50 (AGGRESSIVE)            9 / 58  ·  37 / 143              864 / 1384  ·  207 / 4099  ·  1.80 %
+ * mean  ≤ 0.30, one slip free          6 / 58  ·  32 / 143              unchanged
+ * ```
+ *
+ * So `fsc` for `fac`, or `ler` for `let`, is offered in the strip and not swapped at BALANCED: that is
+ * the line the default draws, on purpose. Waving one slip through regardless of length was the obvious
+ * loosening and is measured above — it buys nothing on longer words, which already pass, and on
+ * three-letter words nearly every silent swap it adds is wrong.
  */
 object AutoCommitGate {
 

@@ -26,16 +26,18 @@ package dev.patrickgold.florisboard.ime.nlp.latin
  * holds how the corpus spelled the second word, and how often ([NgramIndex.spellingOf]).
  *
  * Pure functions, so the rules can be measured against held-out text without a keyboard
- * (`PolishRestorationEvalTest`).
+ * (`PolishRestorationEvalTest`, `RomanianRestorationEvalTest`).
  */
 internal object AccentRestoration {
 
     /**
      * The languages the sentence evidence and [MIN_FREQ] were measured for. French and Afrikaans fold the
      * same way and would take the same rules, but nobody has measured what they do to correct French or
-     * Afrikaans yet — until then they restore exactly as before.
+     * Afrikaans yet — until then they restore exactly as before. Romanian was measured second
+     * (`RomanianRestorationEvalTest`), on the shipped `ro.json` and `ro_bigrams.txt`: `sa` is a word
+     * (mașina sa) and is `să` after `vreau`, `pot`, `trebuie`.
      */
-    val LANGS = setOf("pl")
+    val LANGS = setOf("pl", "ro")
 
     /**
      * How strongly the sentence has to speak before it may replace a word that is itself correct: the
@@ -47,9 +49,50 @@ internal object AccentRestoration {
      * `fakt`; `mają` after `nie`; `nazwą` after `pod`), for 0.003 % more correctly typed words rewritten —
      * `ze` before `względu`, which only the next word could tell apart. A simulation on the same text put
      * 16× / 20 at half again the gain and four times the harm.
+     *
+     * Romanian needs far less of it — [RO_DOMINANCE] — and says why there.
      */
     const val DOMINANCE = 64
     const val MIN_COUNT = 50
+
+    /**
+     * The same for Romanian, measured on 1.76 M words of held-out Romanian Wikipedia against the shipped
+     * `ro.json` and `ro_bigrams.txt` (`RomanianRestorationEvalTest`).
+     *
+     * It cannot be 64: about a fifteenth of Romanian text is written without diacritics, and the bare
+     * spelling lands in the same folded key, so even `să` after `vreau` only reaches 15×, `trebuie` 14×,
+     * `pot` 12×. What keeps the two readings of `sa` apart is the kind of word before it. After a noun the
+     * corpus writes the possessive bare — `cartea sa` always, `casa sa` two to one — and the sentence then
+     * agrees with what was typed, whatever the dominance. The conjunctive sits apart from it: `vrem` 17×,
+     * `putea` 16×, `vreau` 15×, `trebuie` 14×, `pot` 12×, `poate` 9×, `am` 8.5×, against `trebuia` 6×,
+     * `el` 7× and the colloquial `o sa`, `nu sa`, `ca sa` at 3–4×. 8 is in the gap.
+     *
+     * With the sentence, 56.7 % of the accents left off come back instead of 51.3 %; of the words typed
+     * bare 0.51 % are rewritten instead of 0.43 %. That is a gain of 25 to 1, where 64× (`DOMINANCE`)
+     * would have brought back 53.1 %: `vrea`, `vrei` and `vor` are left bare, and so is `o sa`. Below 8
+     * the trade turns — 6× buys another half point of accents for another 0.03 % of bare words.
+     */
+    const val RO_DOMINANCE = 8
+
+    /** The dominance the sentence needs in [lang]: its own where the language was measured at one. */
+    fun dominance(lang: String): Int = if (lang == "ro") RO_DOMINANCE else DOMINANCE
+
+    /**
+     * The languages in which a word that arrived with accents is left to its author, whatever the
+     * dictionary holds under its key: it is neither replaced by the sentence ([rival]) nor "restored"
+     * ([restorations]). Measured for Romanian only; Polish has a gain in exactly this place — typed with
+     * one of its two accents, `dziekuję` is `dziękuję` — and keeps it.
+     *
+     * Romanian spells the article onto the noun: `față` (the face) is `fața` with it, and the dictionary
+     * holds `față` and `fata` but not one articulated form in ten. Typed with its ț, `fața` folds onto
+     * a key whose commonest spelling differs from it by one more accent, and the sentence alone rewrote
+     * 537 of them in the held-out text, with `rezistența`, `pași` and `cântăreața` behind it — all correct
+     * words. Whoever types the ț writes diacritics; the plain `a` after it is the article, not an accent
+     * left off. The rule costs nothing that is measured: the bare pass types bare words, and rewriting an
+     * accented one is never a gain. It leaves the rewritten plain words as the only harm — `in` and `si`
+     * out of Latin and Italian phrases, and the articulated nouns the corpus itself wrote bare.
+     */
+    val LEAVES_ACCENTED_ALONE = setOf("ro")
 
     /**
      * The dictionary frequency a restored spelling needs before Space may swap it in, for [LANGS] — the
@@ -60,7 +103,9 @@ internal object AccentRestoration {
      * A word that lacks only its accents is different: the dictionary does not know it, and the one word
      * it folds onto is the explanation. Measured on the same held-out text, the usual floor of 170 brought
      * back 41 % of the accents and no floor 78 %, at 0.06 % of correctly typed words rewritten against
-     * 0.02 % — mostly English words in Polish text (`game` → gamę) and abbreviations. Each of those is
+     * 0.02 % — mostly English words in Polish text (`game` → gamę) and abbreviations. Romanian reads the
+     * same way: 170 would bring back 45.4 % of its accents for 0.40 % of the words typed bare, and 128
+     * brings back 56.7 % for 0.51 %. Each of those is
      * taken back with one Backspace, and taken back twice the spelling is promoted into the personal
      * dictionary and left alone from then on (`isUsersOwnSpelling` in [LatinLanguageProvider]).
      */
@@ -74,9 +119,11 @@ internal object AccentRestoration {
      * the one the sentence calls for, then the rest by frequency. [forms] arrive most frequent first.
      * In a language that folds accents ([lang], [DictFold.foldsAccents]) only the spellings that keep the
      * accents already typed ([keepsTypedAccents]), so the list can be empty. Arabic folds letter forms
-     * rather than accents, and every one of them stays a candidate there, as it always was.
+     * rather than accents, and every one of them stays a candidate there, as it always was. A word that
+     * came with accents of its own is left alone altogether in [LEAVES_ACCENTED_ALONE].
      */
     fun restorations(lang: String, typed: String, forms: List<String>, evidence: Evidence?): List<String> {
+        if (lang in LEAVES_ACCENTED_ALONE && typed.any { isAccented(it) }) return emptyList()
         val kept = if (DictFold.foldsAccents(lang)) forms.filter { keepsTypedAccents(typed, it) } else forms
         val preferred = preferred(kept, evidence) ?: return kept
         return listOf(preferred) + kept.filter { it != preferred }
@@ -85,13 +132,15 @@ internal object AccentRestoration {
     /**
      * The other spelling the sentence calls for when [typed] is already a correct word, and whether the
      * evidence is strong enough to swap it in on Space — or null when the sentence agrees with what was
-     * typed, says nothing, or would take an accent away.
+     * typed, says nothing, would take an accent away, or [typed] came with accents of its own in a
+     * language that leaves those alone ([LEAVES_ACCENTED_ALONE]).
      */
-    fun rival(typed: String, forms: List<String>, evidence: Evidence?): Pair<String, Boolean>? {
+    fun rival(typed: String, forms: List<String>, evidence: Evidence?, lang: String): Pair<String, Boolean>? {
         if (evidence == null) return null
         val preferred = preferred(forms, evidence) ?: return null
         if (preferred.equals(typed, ignoreCase = true) || !keepsTypedAccents(typed, preferred)) return null
-        return preferred to mayReplace(evidence)
+        if (lang in LEAVES_ACCENTED_ALONE && typed.any { isAccented(it) }) return null
+        return preferred to mayReplace(evidence, lang)
     }
 
     /**
@@ -113,9 +162,9 @@ internal object AccentRestoration {
     private fun isAccented(ch: Char): Boolean = DictFold.foldAccents(ch.toString()) != ch.lowercase()
 
     /** Whether [evidence] outweighs every other spelling enough to override a correct word. */
-    fun mayReplace(evidence: Evidence): Boolean =
+    fun mayReplace(evidence: Evidence, lang: String): Boolean =
         evidence.count >= MIN_COUNT &&
-            evidence.count.toLong() >= DOMINANCE * maxOf(1L, evidence.total - evidence.count)
+            evidence.count.toLong() >= dominance(lang) * maxOf(1L, evidence.total - evidence.count)
 
     private fun preferred(forms: List<String>, evidence: Evidence?): String? =
         evidence?.let { e -> forms.firstOrNull { it.equals(e.spelling, ignoreCase = true) } }

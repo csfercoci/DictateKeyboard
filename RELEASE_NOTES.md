@@ -1,5 +1,31 @@
 # Release Notes
 
+## v6.5.5 (versionCode 148)
+
+Branch: `copilot/implementare-android-15-voice-optimization`
+
+### Highlights
+- **Romanian accents restored from the sentence (`AccentRestoration`, `LatinLanguageProvider`)**
+  - Romanian joins Polish in `AccentRestoration.LANGS`: a word typed without diacritics gets them back from the words before it. `vreau sa`, `trebuie sa`, `pot sa`, `poate sa`, `am sa` are committed as `să`; the possessive in `mașina sa`, `casa sa`, `cartea sa` stays as typed.
+  - Romanian gets its own dominance (`RO_DOMINANCE = 8`, against the Polish 64×): about one Romanian word in fifteen is written without diacritics, so even `să` after `vreau` only reaches 15×; the conjunctive contexts (12–17×) and the possessive or colloquial ones (`trebuia`, `el`, `o sa`, `nu sa`, `ca sa`: at most 7×) separate at 8.
+  - A word typed with its accents is never restored or replaced in Romanian (`LEAVES_ACCENTED_ALONE`): articulated forms such as `fața`, `rezistența`, `pași`, `cântăreața`, which the dictionary does not list, were the largest source of correctly typed words being rewritten.
+  - The restoring floor for Romanian drops from frequency 170 to `AccentRestoration.MIN_FREQ` (128).
+  - Measured with `RomanianRestorationEvalTest` on held-out Romanian Wikipedia (1.76 M words) against the shipped dictionary and bigrams: **56.7 %** of accents left off come back (41.8 % before), 0.51 % of plain words and 0.37 % of correctly typed words rewritten — more than half of both harm columns being bare `in`/`si` in Latin phrases and foreign names, which come back as `în`/`și` as a Romanian typist meant them.
+- **Autocorrect budget re-measured by word length (`AutoCommitGate`, `AutocorrectEvalTest`)**
+  - Kept as it is, on evidence. One dead-centre slip costs 1.0 whatever the word's length, so BALANCED (0.30 per tap) swaps none of the three-letter whole-key slips (`fsc` for `fac`, `ler` for `let`: 0 of 58) and 776 of 1384 on words of four letters and more. Waving one slip through regardless of length was measured and refused: on three-letter words it makes 32 wrong swaps for 6 right ones, and it changes nothing on longer words. `fsc` is offered in the strip at BALANCED and swapped at AGGRESSIVE.
+- **Tests**
+  - Added `RomanianRestorationEvalTest.kt`: the sentence cases against the shipped Romanian assets, and the held-out measurement with floors.
+  - `AccentRestorationTest`: Romanian dominance, and the accented-typed guard for both `rival` and `restorations`.
+  - `AutocorrectEvalTest`: the two populations by word length, with the default's line pinned by assertions.
+  - Added `tools/glide-dict/eval_accent_restoration.py`, a stand-alone sweep of the restoration constants over a hold-out corpus.
+- **Version**
+  - `projectVersionCode` 147 → 148, `projectVersionName` 6.5.4 → 6.5.5.
+
+### Download
+- Download the signed debug APK artifact (`app-debug-apk`) from the **Android Build** workflow run on GitHub Actions.
+
+---
+
 ## v6.5.4 (versionCode 147)
 
 Branch: `copilot/implementare-android-15-voice-optimization`

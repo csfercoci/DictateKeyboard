@@ -12,6 +12,7 @@ package dev.patrickgold.florisboard.ime.nlp.latin
 
 import kotlin.random.Random
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** What the beam decided about one word, as [EvalKeyboard] reports it. */
@@ -171,6 +172,15 @@ class AutocorrectEvalTest {
                 for (m in listOf(0.10f, 0.15f, 0.20f, 0.25f, 0.30f, 0.35f, 0.40f, 0.50f, 0.70f)) {
                     add("mean  ≤ %.2f per tap".format(m) to Rule { it.cost <= m * it.taps })
                 }
+                // One whole-key slip costs 1.0 whatever the word's length, so a per-tap budget is strictest
+                // where slips are most common: `fsc` for `fac` is 1.0 over three taps (mean 0.33), which
+                // the default refuses, while `eill` for `will` (0.25) passes. This admits one at any length.
+                for (m in listOf(0.30f, 0.50f)) {
+                    add(
+                        "mean  ≤ %.2f, one slip free".format(m) to
+                            Rule { it.cost <= maxOf(m * it.taps, 1.0f) },
+                    )
+                }
                 for (b in listOf(0.8f, 1.2f)) {
                     for (s in listOf(0.2f, 0.4f)) {
                         add(
@@ -182,7 +192,25 @@ class AutocorrectEvalTest {
             },
         )
 
-        reportedCases(index, en)
+        reportedCases(
+            "English (en.json)", index, en,
+            reported = listOf(
+                "hkmd" to "home", "eill" to "will", "miuntes" to "minutes",
+                "ler" to "let", "knoe" to "know", "rwady" to "ready", "tsenth" to "twenty",
+            ),
+            leaveAlone = listOf("jannis", "sarahs", "pete", "dads"),
+        )
+
+        val lengthRows = byLength(mustFix, mustKeep)
+
+        // The report that asked for the length table, in the dictionary it was made against: `fac` has
+        // three letters, so its slip sits on the wrong side of the default's line.
+        val ro = readDict("ro.json").filterKeys { typeable(it) }
+        reportedCases(
+            "Romanian (ro.json)", TouchBeamDecoder.PrefixIndex(ro.keys.sorted().toTypedArray()), ro,
+            reported = listOf("fsc" to "fac", "nerg" to "merg", "acun" to "acum", "dir" to "dor", "mor" to "nor"),
+            leaveAlone = listOf("dana", "radu", "mihai", "ioana"),
+        )
 
         // The regression guard, on the levels that actually ship. Deliberately loose: the point of this
         // file is the table above, and a tight assertion on a sampled statistic fails for reasons nobody
@@ -207,42 +235,154 @@ class AutocorrectEvalTest {
             cleanOneKeyFixed(AutoCorrectStrength.BALANCED) > 40.0,
             "the default must fix ordinary whole-key slips (${cleanOneKeyFixed(AutoCorrectStrength.BALANCED)} %)",
         )
+
+        // …and where it draws that line, pinned by length. One dead-centre slip costs 1.0 whatever the
+        // word's length, so the default refuses every one of them on three letters (`fsc` for `fac`,
+        // `ler` for `let`) — they are offered, not swapped — and takes the majority from four letters up.
+        fun row(rule: String, label: String) = lengthRows.single { it.rule == rule && it.label == label }
+        val balancedShort = row("SHIPPED · BALANCED", "3 letters")
+        val balancedLong = row("SHIPPED · BALANCED", "4+ letters")
+        assertEquals(0, balancedShort.fixed, "the default must not silently swap a three-letter dead-centre slip")
+        assertTrue(
+            balancedLong.fixed * 2 >= balancedLong.clean,
+            "the default must fix at least half of them on four letters and more (${balancedLong.fixed}/${balancedLong.clean})",
+        )
+        // Waving one slip through regardless of length was the obvious loosening; this is why it was
+        // refused. It changes nothing on longer words — they already pass — and on three-letter words
+        // nearly every silent swap it adds is wrong.
+        val freeShort = row("balanced, one slip free", "3 letters")
+        val freeLong = row("balanced, one slip free", "4+ letters")
+        assertTrue(
+            freeShort.wrong >= 4 * maxOf(1, freeShort.fixed),
+            "one free slip on a three-letter word: ${freeShort.wrong} wrong for ${freeShort.fixed} right",
+        )
+        assertEquals(
+            balancedLong.fixed to balancedLong.wrong,
+            freeLong.fixed to freeLong.wrong,
+            "one free slip changes nothing on longer words",
+        )
     }
 
     /**
-     * The words from the #295 report, typed dead-centre on the wrong keys exactly as described, next to
-     * a handful that must survive. A table of averages is the evidence; this is the part anyone can check.
+     * The same two populations split by word length. One dead-centre slip costs 1.0 whatever the word's
+     * length, so a per-tap budget is not equally strict at every length: it is a mean of 0.33 over three
+     * taps and 0.25 over four, and the default draws its line between them — `ler` for `let` is refused,
+     * `eill` for `will` is taken. Reported as counts because each length is its own population.
+     *
+     * The line is deliberate and the test pins it: at BALANCED nothing is silently swapped on three
+     * letters (0 of 58 dead-centre slips fixed, 2 of 143 other slips swapped to a third word), while 776
+     * of 1384 are fixed on four letters and more. "One slip free" would make 32 wrong swaps for 6 right
+     * ones at three letters and change nothing beyond them.
      */
-    private fun reportedCases(index: TouchBeamDecoder.PrefixIndex, freq: Map<String, Int>) {
-        val reported = listOf(
-            "hkmd" to "home", "eill" to "will", "miuntes" to "minutes",
-            "ler" to "let", "knoe" to "know", "rwady" to "ready", "tsenth" to "twenty",
-        )
-        val leaveAlone = listOf("jannis", "sarahs", "pete", "dads")
+    private data class LengthRow(
+        val rule: String,
+        val label: String,
+        val fixed: Int,
+        val clean: Int,
+        val wrong: Int,
+        val fixable: Int,
+        val broken: Int,
+        val keep: Int,
+    )
 
-        println("%-10s %-10s %-10s %6s %6s   %s".format("typed", "wanted", "decoded", "cost", "mean", "gate"))
-        println("-".repeat(64))
+    private fun byLength(
+        mustFix: List<Triple<String, Decision, String>>,
+        mustKeep: List<Pair<String, Decision?>>,
+    ): List<LengthRow> {
+        val rules = listOf<Pair<String, Rule>>(
+            "SHIPPED · CAUTIOUS" to
+                Rule { AutoCommitGate.allows(it.cost, it.taps, AutoCorrectStrength.CAUTIOUS) },
+            "SHIPPED · BALANCED" to
+                Rule { AutoCommitGate.allows(it.cost, it.taps, AutoCorrectStrength.BALANCED) },
+            "SHIPPED · AGGRESSIVE" to
+                Rule { AutoCommitGate.allows(it.cost, it.taps, AutoCorrectStrength.AGGRESSIVE) },
+            "balanced, one slip free" to Rule { it.cost <= maxOf(0.30f * it.taps, 1.0f) },
+        )
+        val lengths = listOf<Pair<String, (Int) -> Boolean>>(
+            "3 letters" to { n -> n == 3 },
+            "4+ letters" to { n -> n >= 4 },
+        )
+        println("=== #295 · the same two populations by word length ===")
+        println(
+            "%-26s %-11s %16s %15s %8s %17s".format("rule", "length", "clean 1 fixed", "→WRONG", "keep", "BROKEN"),
+        )
+        println("-".repeat(96))
+        val rows = ArrayList<LengthRow>()
+        for ((name, rule) in rules) {
+            for ((label, isLength) in lengths) {
+                val fixable = mustFix.filter { isLength(it.second.taps) }
+                val clean = fixable.filter { it.third == "clean 1" }
+                val fixed = clean.count { (intended, d, _) ->
+                    d.word == intended && d.freq >= MIN_FREQ && rule.allows(d)
+                }
+                val wrong = fixable.count { (intended, d, _) ->
+                    d.word != intended && d.freq >= MIN_FREQ && rule.allows(d)
+                }
+                val keep = mustKeep.filter { (word, _) -> isLength(word.length) }
+                val broken = keep.count { (word, d) ->
+                    d != null && d.word != word && d.freq >= MIN_FREQ && rule.allows(d)
+                }
+                rows += LengthRow(name, label, fixed, clean.size, wrong, fixable.size, broken, keep.size)
+                println(
+                    "%-26s %-11s %8d/%-7d %7d/%-7d %8d %7d (%.2f%%)".format(
+                        name, label, fixed, clean.size, wrong, fixable.size, keep.size,
+                        broken, 100.0 * broken / maxOf(1, keep.size),
+                    ),
+                )
+            }
+        }
+        println("-".repeat(96))
+        println()
+        return rows
+    }
+
+    /**
+     * The words from a report, typed dead-centre on the wrong keys exactly as described, next to a
+     * handful that must survive. A table of averages is the evidence; this is the part anyone can check.
+     */
+    private fun reportedCases(
+        title: String,
+        index: TouchBeamDecoder.PrefixIndex,
+        freq: Map<String, Int>,
+        reported: List<Pair<String, String>>,
+        leaveAlone: List<String>,
+    ) {
+        println(title)
+        println(
+            "%-10s %-10s %-10s %6s %6s %-10s %-10s %-10s   %s".format(
+                "typed", "wanted", "decoded", "cost", "mean", "cautious", "balanced", "aggressive", "one slip free",
+            ),
+        )
+        println("-".repeat(104))
         for ((typed, wanted) in reported + leaveAlone.map { it to it }) {
             if (typed in freq) {
                 // `suggest()` only enters the correction branch for words it does not know, so the gate
                 // never sees these at all — they are safe for a reason that has nothing to do with taps.
-                println("%-10s %-10s %-10s %6s %6s   %s".format(typed, wanted, typed, "—", "—", "in dictionary"))
+                println("%-10s %-10s %-10s %6s %6s   in dictionary".format(typed, wanted, typed, "—", "—"))
                 continue
             }
             val d = decide(tapsFor(typed), typed, index, freq)
             if (d == null) {
-                println("%-10s %-10s %-10s %6s %6s   %s".format(typed, wanted, "—", "—", "—", "no candidate"))
+                println("%-10s %-10s %-10s %6s %6s   no candidate".format(typed, wanted, "—", "—", "—"))
                 continue
             }
             val mean = d.cost / d.taps
-            val verdict = buildString {
-                append(if (d.freq >= MIN_FREQ) "" else "below min-freq; ")
-                append("shipped=${if (d.cost <= 0.8f) "swap" else "offer only"}")
-                append(", mean≤0.30=${if (mean <= 0.30f) "swap" else "offer only"}")
+            fun verdict(rule: (Decision) -> Boolean): String = when {
+                d.freq < MIN_FREQ -> "too rare"
+                rule(d) -> "swap"
+                else -> "offer"
             }
-            println("%-10s %-10s %-10s %6.2f %6.2f   %s".format(typed, wanted, d.word, d.cost, mean, verdict))
+            println(
+                "%-10s %-10s %-10s %6.2f %6.2f %-10s %-10s %-10s   %s".format(
+                    typed, wanted, d.word, d.cost, mean,
+                    verdict { AutoCommitGate.allows(it.cost, it.taps, AutoCorrectStrength.CAUTIOUS) },
+                    verdict { AutoCommitGate.allows(it.cost, it.taps, AutoCorrectStrength.BALANCED) },
+                    verdict { AutoCommitGate.allows(it.cost, it.taps, AutoCorrectStrength.AGGRESSIVE) },
+                    verdict { it.cost <= maxOf(0.30f * it.taps, 1.0f) },
+                ),
+            )
         }
-        println("-".repeat(64))
+        println("-".repeat(104))
         println()
     }
 

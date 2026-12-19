@@ -1597,7 +1597,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             // A spelling the user has made their own — put in the personal dictionary, or promoted there by
             // taking the restoration back — is never restored again.
             val ownSpelling = forms.isNotEmpty() && isUsersOwnSpelling(word, subtype)
-            val rival = if (typedIsForm && !ownSpelling) AccentRestoration.rival(word, forms, evidence) else null
+            val rival = if (typedIsForm && !ownSpelling) AccentRestoration.rival(word, forms, evidence, index.lang) else null
             if (rival != null) {
                 // A correct word the sentence would spell differently: offered beside it, and swapped in
                 // on Space only when the corpus leaves next to no doubt. The typed word stays left-most.

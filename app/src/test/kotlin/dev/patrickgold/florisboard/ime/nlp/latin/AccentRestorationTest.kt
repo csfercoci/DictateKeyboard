@@ -70,22 +70,64 @@ class AccentRestorationTest {
     @Test
     fun `a correct word yields only to a dominant sentence`() {
         val forms = listOf("że", "ze")
-        assertEquals("że" to true, AccentRestoration.rival("ze", forms, evidence("że", 6400, 6500)))
-        assertEquals("że" to false, AccentRestoration.rival("ze", forms, evidence("że", 900, 1000)))
+        assertEquals("że" to true, AccentRestoration.rival("ze", forms, evidence("że", 6400, 6500), "pl"))
+        assertEquals("że" to false, AccentRestoration.rival("ze", forms, evidence("że", 900, 1000), "pl"))
         // Strong, but too few sightings to be a fact about the language.
-        assertEquals("że" to false, AccentRestoration.rival("ze", forms, evidence("że", 40, 40)))
+        assertEquals("że" to false, AccentRestoration.rival("ze", forms, evidence("że", 40, 40), "pl"))
         // The sentence agrees with what was typed, or says nothing.
-        assertNull(AccentRestoration.rival("ze", forms, evidence("ze", 400, 410)))
-        assertNull(AccentRestoration.rival("ze", forms, null))
+        assertNull(AccentRestoration.rival("ze", forms, evidence("ze", 400, 410), "pl"))
+        assertNull(AccentRestoration.rival("ze", forms, null, "pl"))
         // `że` typed in a sentence that usually writes `ze`: the accent stays.
-        assertNull(AccentRestoration.rival("że", forms, evidence("ze", 6400, 6410)))
+        assertNull(AccentRestoration.rival("że", forms, evidence("ze", 6400, 6410), "pl"))
+    }
+
+    /**
+     * Romanian spells `față`, `fata` and `fața` (the face, with its article) under one key, and `pe față`
+     * dwarfs `pe fața`. A word that arrived with its accents is still left alone — the plain `a` at the
+     * end of `fața` is the article, not an accent left off. Typed bare, the same key is the sentence's.
+     */
+    @Test
+    fun `a word typed with its accents is never replaced`() {
+        val forms = listOf("față", "fata", "fața")
+        assertNull(AccentRestoration.rival("fața", forms, evidence("față", 6400, 6401), "ro"))
+        assertNull(AccentRestoration.rival("rezistența", listOf("rezistență", "rezistența"), evidence("rezistență", 6400, 6401), "ro"))
+        assertEquals("față" to true, AccentRestoration.rival("fata", forms, evidence("față", 6400, 6401), "ro"))
     }
 
     @Test
     fun `dominance counts every other spelling`() {
-        assertTrue(AccentRestoration.mayReplace(evidence("że", 64, 65)))
-        assertFalse(AccentRestoration.mayReplace(evidence("że", 127, 129)))
-        assertTrue(AccentRestoration.mayReplace(evidence("że", 128, 130)))
-        assertFalse(AccentRestoration.mayReplace(evidence("że", 49, 49)))
+        assertTrue(AccentRestoration.mayReplace(evidence("że", 64, 65), "pl"))
+        assertFalse(AccentRestoration.mayReplace(evidence("że", 127, 129), "pl"))
+        assertTrue(AccentRestoration.mayReplace(evidence("że", 128, 130), "pl"))
+        assertFalse(AccentRestoration.mayReplace(evidence("że", 49, 49), "pl"))
+    }
+
+    @Test
+    fun `Romanian needs far less dominance than Polish`() {
+        // `să` after `vreau` is written fifteen times in sixteen — as good as Romanian text gets, because
+        // a share of it is typed without diacritics at all. Polish's 64× is out of reach for its commonest
+        // word, and the possessive and the colloquial future sit just under the line that does work.
+        assertTrue(AccentRestoration.mayReplace(evidence("să", 1549, 1650), "ro"))
+        assertTrue(AccentRestoration.mayReplace(evidence("să", 128, 143), "ro"))
+        assertFalse(AccentRestoration.mayReplace(evidence("să", 2374, 2682), "ro"))
+        assertFalse(AccentRestoration.mayReplace(evidence("să", 3089, 3872), "ro"))
+        // The count floor is shared, and Polish keeps its own line.
+        assertFalse(AccentRestoration.mayReplace(evidence("să", 36, 36), "ro"))
+        assertFalse(AccentRestoration.mayReplace(evidence("să", 1549, 1650), "pl"))
+    }
+
+    @Test
+    fun `a Romanian word typed with its accents is never restored either`() {
+        // The dictionary has `față` and `fata` but not the articulated `fața`, so the word arrives as a
+        // spelling it does not know — and would otherwise take the commonest accent back on its last
+        // letter, which is the article, not an accent left off.
+        val forms = listOf("față", "fata")
+        assertEquals(emptyList<String>(), AccentRestoration.restorations("ro", "fața", forms, null))
+        assertEquals(forms, AccentRestoration.restorations("ro", "fata", forms, null))
+        // Polish is measured without that rule and keeps its gain: one of two accents typed.
+        assertEquals(
+            listOf("dziękuję"),
+            AccentRestoration.restorations("pl", "dziekuję", listOf("dziękuję", "dziękuje"), null),
+        )
     }
 }

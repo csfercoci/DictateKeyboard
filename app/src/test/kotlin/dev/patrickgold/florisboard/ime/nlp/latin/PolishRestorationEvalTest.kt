@@ -93,7 +93,7 @@ class PolishRestorationEvalTest {
             }
             // Case aside, as the user would capitalise a name the dictionary stores with a capital.
             if (spellings.any { it.equals(typed, ignoreCase = true) }) {
-                val (form, mayReplace) = AccentRestoration.rival(typed, spellings, evidence) ?: return typed
+                val (form, mayReplace) = AccentRestoration.rival(typed, spellings, evidence, "pl") ?: return typed
                 return if (mayReplace && (data[form] ?: 0) >= AutoCommitGate.MIN_FREQ) form else typed
             }
             val first = AccentRestoration.restorations("pl", typed, spellings, evidence).firstOrNull() ?: return typed
