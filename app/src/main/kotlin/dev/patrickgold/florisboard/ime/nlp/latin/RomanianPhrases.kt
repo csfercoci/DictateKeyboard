@@ -37,6 +37,25 @@ internal object RomanianPhrases {
     )
 
     private val continuations = phrases(
+        // Verb + conjunctive marker. This deliberately predicts the accented conjunction `să`.
+        // The unaccented possessive `sa` is offered after nominal contexts below.
+        "vreau" to listOf("să"),
+        "vrei" to listOf("să"),
+        "vrea" to listOf("să"),
+        "vrem" to listOf("să"),
+        "vreți" to listOf("să"),
+        "vor" to listOf("să"),
+        "pot" to listOf("să"),
+        "poți" to listOf("să"),
+        "poate" to listOf("să"),
+        "putem" to listOf("să"),
+        "puteți" to listOf("să"),
+        "trebuie" to listOf("să"),
+        "încerc" to listOf("să"),
+        "încerci" to listOf("să"),
+        "încearcă" to listOf("să"),
+        "încep" to listOf("să"),
+        "începem" to listOf("să"),
         "vreau să" to listOf("fac", "merg"),
         "pot să" to listOf("fac", "vin", "ajung"),
         "nu pot să" to listOf("vin", "ajung", "cred"),
@@ -84,6 +103,10 @@ internal object RomanianPhrases {
         "mai vorbim" to listOf("mâine", "diseară", "noi"),
         "spune-mi dacă" to listOf("ai", "poți", "vrei"),
         "anunță-mă când" to listOf("ajungi", "ești", "poți"),
+        // Postposed possessive forms agree with feminine nouns. They keep the unaccented spelling `sa`.
+        "casa" to listOf("sa", "mea", "ta"),
+        "cartea" to listOf("sa", "mea", "ta"),
+        "mama" to listOf("sa", "mea", "ta"),
     )
 
     /** [context] contains the last three folded words, or fewer at the start of a clause. */

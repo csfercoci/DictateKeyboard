@@ -44,6 +44,21 @@ class RomanianPredictionTest {
         assertEquals("dimineața", predict("Buna").first())
     }
 
+
+    @Test
+    fun `context ranks conjunctive sa differently from possessive sa`() {
+        fun first(text: String): String {
+            val context = DictFold.foldKey("ro", text).split(' ').takeLast(3)
+            return RomanianPhrases.suggestions(context).values.first()
+        }
+
+        assertEquals("să", first("vreau"))
+        assertEquals("să", first("putem"))
+        assertEquals("să", first("trebuie"))
+        assertEquals("sa", first("casa"))
+        assertEquals(listOf("sa", "mea", "ta"), RomanianPhrases.suggestions(listOf("cartea")).values.toList())
+    }
+
     @Test
     fun `greetings only lead at the beginning of a clause`() {
         assertEquals(listOf("dimineața", "ziua", "seara"), RomanianPhrases.suggestions(listOf("buna")).values.toList())
