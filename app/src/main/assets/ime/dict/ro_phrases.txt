@@ -1,0 +1,95 @@
+# Short conversational continuations underrepresented in the news tables.
+# Format: context<TAB>continuation [continuation ...]. Keys are folded like the dictionary.
+[openings]
+bună	dimineața ziua seara
+noapte	bună
+la mulți	ani
+ce mai	faci zici
+cum mai	ești
+să ai	o
+o zi	frumoasă bună ușoară
+o seară	frumoasă plăcută liniștită
+o săptămână	frumoasă ușoară bună
+un weekend	plăcut frumos liniștit
+mulțumesc	mult frumos pentru
+mersi	mult frumos
+scuze	de pentru că
+îmi pare	rău bine
+pe mai	târziu
+cu plăcere	oricând
+nu e	problemă nimic cazul
+nicio	problemă grijă
+totul e	bine ok gata
+abia aștept	să
+[continuations]
+vreau	să
+vrei	să
+vrea	să
+vrem	să
+vreți	să
+vor	să
+pot	să
+poți	să
+poate	să
+putem	să
+puteți	să
+trebuie	să
+încerc	să
+încerci	să
+încearcă	să
+încep	să
+începem	să
+să	mă
+eu	mă am sunt
+vreau să	fac merg mă
+pot să	fac vin ajung mă
+nu pot să	vin ajung cred
+trebuie să	merg plec fac mă
+să mă	duc uit întorc simt gândesc
+mă duc	la acasă acum
+am nevoie	de să
+hai să	vedem ne vorbim
+să ne	vedem auzim întâlnim
+ne putem	vedea întâlni auzi
+ne vedem	mâine azi
+ne auzim	mai mâine diseară
+vorbim	mai mâine diseară
+te sun	imediat mai diseară
+te rog	să frumos mult
+îți mulțumesc	mult pentru din
+cu mare	drag plăcere
+cu siguranță	da
+în regulă	mulțumesc
+la ce	oră
+în câteva	minute ore zile
+peste câteva	minute ore
+cât mai	repede curând devreme
+când ai	timp chef
+ai timp	azi mâine acum
+ești liber	azi mâine diseară
+sunt pe	drum aproape
+am ajuns	acasă deja
+am plecat	de spre
+ajung în	câteva zece două
+te aștept	la acasă afară
+îți trimit	acum imediat mâine
+îți dau	un mesaj de
+dă-mi un	semn mesaj telefon
+lasă-mă să	văd verific
+nu știu	dacă când sigur
+cred că	da nu e
+sper că	ești totul ai
+îți doresc	o mult numai
+te sun mai	târziu
+ne auzim mai	târziu
+ne vedem mai	târziu
+vorbim mai	târziu
+să ai o	zi seară săptămână
+îți doresc o	zi seară săptămână
+o zi cât	mai
+mai vorbim	mâine diseară noi
+spune-mi dacă	ai poți vrei
+anunță-mă când	ajungi ești poți
+casa	sa mea ta
+cartea	sa mea ta
+mama	sa mea ta

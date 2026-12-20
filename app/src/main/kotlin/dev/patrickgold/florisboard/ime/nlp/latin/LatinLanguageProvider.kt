@@ -52,6 +52,12 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ln
 
 class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProvider, LearningProvider {
+    init {
+        // The curated Romanian lists ship as text under ime/dict/; the unit tests reach the same
+        // files on disk, so a missing asset manager simply keeps that lookup in charge.
+        RomanianLexicon.install { name -> runCatching { appContext.assets.readText(name) }.getOrNull() }
+    }
+
     companion object {
         // Default user ID used for all subtypes, unless otherwise specified.
         // See `ime/core/Subtype.kt` Line 210 and 211 for the default usage

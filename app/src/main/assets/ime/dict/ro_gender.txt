@@ -1,0 +1,28 @@
+# Romanian noun gender, used to rank adjective suggestions.
+# Format: noun<TAB>gender (FEMININE|MASCULINE|NEUTER), or feminine<TAB>masculine under [adjectives].
+[nouns]
+casă	FEMININE
+carte	FEMININE
+mașină	FEMININE
+zi	FEMININE
+seară	FEMININE
+problemă	FEMININE
+idee	FEMININE
+fată	FEMININE
+apă	FEMININE
+mâncare	FEMININE
+întrebare	FEMININE
+băiat	MASCULINE
+om	MASCULINE
+telefon	NEUTER
+mesaj	NEUTER
+drum	NEUTER
+câine	MASCULINE
+prieten	MASCULINE
+copil	NEUTER
+[adjectives]
+frumoasă	frumos
+bună	bun
+mică	mic
+nouă	nou
+mare	mare
