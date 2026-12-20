@@ -81,6 +81,7 @@ class RomanianPredictionTest {
             "ș-a", "s-ă", "sa-ti", "ti-am", "să-ti", "intr-o",
             "învată-mă", "saruta-l", "toarna-mi", "street-ul", "p-ăla",
             "la-l", "oh-oh", "mm-hmm", "bucurești",
+            "iași", "bacău", "timișoara", "ciucă", "șoșoacă", "navalnîi",
             "sase", "sai", "masurile", "zahar", "împuscat", "împuscata",
         )) {
             assertTrue(invalid !in words, "Invalid entry '$invalid' should not be in ro.json")
@@ -88,6 +89,7 @@ class RomanianPredictionTest {
         for (valid in listOf(
             "s-a", "într-o", "să-ți", "mulțumesc", "București", "d-na", "d-le",
             "șase", "săi", "măsurile", "zahăr", "poți", "ușoară", "liniștit", "liniștită",
+            "Iași", "Bacău", "Timișoara", "Ciucă", "Șoșoacă",
         )) {
             assertTrue(valid in words, "Valid entry '$valid' must remain in ro.json")
         }

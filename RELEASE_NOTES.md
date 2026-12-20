@@ -1,5 +1,24 @@
 # Release Notes
 
+## v6.5.7 (versionCode 150)
+
+Branch: `copilot/implementare-android-15-voice-optimization`
+
+### Highlights
+- **Romanian proper-name casing (`ro.json`, `LatinLanguageProvider`)**
+  - Added canonical capitalized spellings for `Iași`, `Bacău`, `Timișoara`, `Ciucă` and `Șoșoacă`; lowercase corpus forms are not stored as ordinary Romanian words.
+  - The existing dictionary-backed capitalization correction can now turn a lowercase spelling such as `timișoara` into `Timișoara` when auto-capitalization is enabled.
+  - Removed the unconfirmed `navalnîi` corpus form; this release does not include the other unreviewed dictionary additions, which remain set aside for lexical review.
+- **Tests**
+  - Extended `RomanianPredictionTest` to assert that the lowercase proper-name forms are absent and canonical capitalized forms are present.
+- **Version**
+  - `projectVersionCode` 149 → 150, `projectVersionName` 6.5.6 → 6.5.7.
+
+### Download
+- Download the signed debug APK artifact (`app-debug-apk`) from the **Android Build** workflow run on GitHub Actions.
+
+---
+
 ## v6.5.6 (versionCode 149)
 
 Branch: `copilot/implementare-android-15-voice-optimization`
