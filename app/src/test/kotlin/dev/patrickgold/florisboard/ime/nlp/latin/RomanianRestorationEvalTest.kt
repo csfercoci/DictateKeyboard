@@ -36,11 +36,12 @@ import kotlin.test.assertTrue
  *
  * ### Held out on purpose
  *
- * The bigram table was counted on Leipzig *news* (`ron_news_2024_1M`); the text measured here is
- * Leipzig *Wikipedia*, every tenth sentence — a different corpus, not a different slice of the same
- * one. Create it once with
+ * The bigram table was counted on Leipzig *news* (`ron_news_2024_1M`) and *Wikipedia*
+ * (`ron_wikipedia_2021_1M`, nine sentences in ten); the text measured here is the tenth of the
+ * Wikipedia corpus the table never saw. Both leave out the sentences typed without diacritics
+ * (`ngramcount.bare_sentence`). Create the holdout once with
  *
- *     cd tools/glide-dict && python3 -c "import ngramcount; ngramcount.runs_path('ron_wikipedia_2021_1M', 'dist/corpora', 'holdout')"
+ *     cd tools/glide-dict && python3 -c "import ngramcount; ngramcount.runs_path('ron_wikipedia_2021_1M', 'dist/corpora', 'holdout', 'ro')"
  *
  * The corpus is a generated artefact outside git, so the measurement skips when it is missing, like
  * [PolishRestorationEvalTest]; the rules themselves are covered by [AccentRestorationTest] either way.
@@ -48,13 +49,15 @@ import kotlin.test.assertTrue
 class RomanianRestorationEvalTest {
 
     private companion object {
-        const val HELD_OUT = "tools/glide-dict/dist/corpora/ron_wikipedia_2021_1M-holdout.runs"
+        const val HELD_OUT = "tools/glide-dict/dist/corpora/ron_wikipedia_2021_1M-holdout.clean.runs"
 
-        // Floors, not targets. Measured 56.73 % / 0.514 % / 0.371 % when this was written; a change that
-        // trades one for the other has to be argued in the commit, not slipped past a single-number assertion.
-        // The harm is an order of magnitude above Polish's for a reason the corpus shows: about one word in
-        // fifteen is written without diacritics, and the top of the list is exactly that — `in` and `si` as
-        // they stand in Latin phrases and foreign names, which a Romanian typist meant as `în` and `și`.
+        // Floors, not targets. Measured 59.39 % / 0.452 % / 0.326 % when the table was counted on text
+        // with its diacritics (before that, on the unfiltered table: 56.73 % / 0.514 % / 0.371 %); a
+        // change that trades one for the other has to be argued in the commit, not slipped past a
+        // single-number assertion.
+        // The harm is an order of magnitude above Polish's for a reason the corpus shows: the top of the
+        // list is `in` and `si` as they stand in Latin phrases and foreign names, which a Romanian typist
+        // meant as `în` and `și`.
         const val MIN_RESTORED = 0.55
         const val MAX_BARE_HARM = 0.0055
         const val MAX_CORRECT_HARM = 0.0040
@@ -84,7 +87,7 @@ class RomanianRestorationEvalTest {
         }
 
         /** What Space commits for [typed] after the folded word [prev], with autocorrect on. */
-        fun committed(typed: String, prev: String?, floor: Int = AccentRestoration.MIN_FREQ, sentence: Boolean = true): String {
+        fun committed(typed: String, prev: String?, floor: Int = AccentRestoration.minFreq("ro"), sentence: Boolean = true): String {
             val key = fold(typed)
             val spellings = forms[key] ?: return typed
             val evidence = prev?.takeIf { sentence }?.let { p ->
@@ -111,10 +114,12 @@ class RomanianRestorationEvalTest {
         for (verb in listOf("vreau", "pot", "trebuie", "putea", "vrem", "poate", "am")) {
             assertEquals("să", after(verb, "sa"), "`sa` after `$verb`")
         }
-        // Just under the line the sentence is not sure enough: `vrea sa` is `să` only 7.7 times in 8, and
-        // `o sa` — the colloquial future — is written bare more often than not.
-        assertEquals("sa", after("vrea", "sa"))
-        assertEquals("sa", after("o", "sa"))
+        // The colloquial future and the verb behind it: `o sa vad` is `o să văd`, and on text that
+        // keeps its diacritics the sentence says so by better than forty to one.
+        for (verb in listOf("vrea", "trebuia", "o", "hai")) {
+            assertEquals("să", after(verb, "sa"), "`sa` after `$verb`")
+        }
+        assertEquals("să", after("o", "sa"))
         // …but the possessive is left alone: it is what was typed, and the sentence says so too.
         for (noun in listOf("masina", "cartea", "casa", "prietenul")) {
             assertEquals("sa", after(noun, "sa"), "`sa` after `$noun`")
@@ -205,24 +210,24 @@ class RomanianRestorationEvalTest {
         println()
         println("=== Romanian without diacritics — held-out Wikipedia, bigram evidence from news ===")
         println("%-28s %12s %18s %18s".format("floor for a silent swap", "restored", "bare harm", "correct harm"))
-        for (floor in listOf(128, 150, 160, AutoCommitGate.MIN_FREQ)) {
+        for (floor in listOf(128, AccentRestoration.minFreq("ro"), AutoCommitGate.MIN_FREQ)) {
             val r = measure(floor)
             println(
                 "%-28s %11.2f%% %17.4f%% %17.4f%%".format(
-                    if (floor == AccentRestoration.MIN_FREQ) "$floor  (shipped)" else "$floor",
+                    if (floor == AccentRestoration.minFreq("ro")) "$floor  (shipped)" else "$floor",
                     100 * r.restored, 100 * r.bareHarm, 100 * r.correctHarm,
                 ),
             )
         }
         // What the previous word adds: `sa` read as `să` after `vreau`, `pot`, `trebuie`.
-        val blind = measure(AccentRestoration.MIN_FREQ, sentence = false)
+        val blind = measure(AccentRestoration.minFreq("ro"), sentence = false)
         println(
             "%-28s %11.2f%% %17.4f%% %17.4f%%".format(
-                "${AccentRestoration.MIN_FREQ}, no sentence",
+                "${AccentRestoration.minFreq("ro")}, no sentence",
                 100 * blind.restored, 100 * blind.bareHarm, 100 * blind.correctHarm,
             ),
         )
-        val result = measure(AccentRestoration.MIN_FREQ)
+        val result = measure(AccentRestoration.minFreq("ro"))
         println("  missed:        " + top(result.missed, 12))
         println("  bare harm:     " + top(result.harms, 12))
         println("  correct harm:  " + top(result.correctHarms, 12))

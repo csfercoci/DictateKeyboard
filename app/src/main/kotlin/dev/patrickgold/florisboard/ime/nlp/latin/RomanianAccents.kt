@@ -160,7 +160,7 @@ internal object RomanianAccents {
         "cati" to "câți",
         "tin" to "țin",
         "sofer" to "șofer",
-        "sterg" to "șterge",
+        "sterg" to "șterg",
         "sters" to "șters",
         "stire" to "știre",
         "sah" to "șah",

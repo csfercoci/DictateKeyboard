@@ -92,7 +92,10 @@ Romanian is based on the project's [glide-dicts-v1 release](https://github.com/D
 The bundled copy normalizes legacy cedillas to comma-below letters and adds common missing words.
 
 The Romanian context tables also ship in the APK. They are unchanged aggregates from the Leipzig
-`ron_news_2024_1M` corpus under the CC BY terms in the context tables section above.
+`ron_news_2024_1M` and `ron_wikipedia_2021_1M` corpora (the latter nine sentences in ten) under the CC BY
+terms in the context tables section above, without the sentences typed without diacritics
+(`ngramcount.bare_sentence`, 2026-12): about 3 % of the news text, which wrote `o sa` a quarter as often as
+`o să` and left the keyboard unable to settle the phrase.
 
 - [ro_bigrams_150k.txt](https://github.com/DevEmperor/DictateKeyboard/releases/download/bigram-dicts-v1/ro_bigrams_150k.txt)
   as `ro_bigrams.txt` (SHA-256 `1b9a27f83e19c3f15284c4c6d9ec1d492ae8b993947c21b240379d36bf2ab06b`).

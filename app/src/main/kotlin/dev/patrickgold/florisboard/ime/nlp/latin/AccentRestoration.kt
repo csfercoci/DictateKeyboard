@@ -59,20 +59,23 @@ internal object AccentRestoration {
      * The same for Romanian, measured on 1.76 M words of held-out Romanian Wikipedia against the shipped
      * `ro.json` and `ro_bigrams.txt` (`RomanianRestorationEvalTest`).
      *
-     * It cannot be 64: about a fifteenth of Romanian text is written without diacritics, and the bare
-     * spelling lands in the same folded key, so even `să` after `vreau` only reaches 15×, `trebuie` 14×,
-     * `pot` 12×. What keeps the two readings of `sa` apart is the kind of word before it. After a noun the
-     * corpus writes the possessive bare — `cartea sa` always, `casa sa` two to one — and the sentence then
-     * agrees with what was typed, whatever the dominance. The conjunctive sits apart from it: `vrem` 17×,
-     * `putea` 16×, `vreau` 15×, `trebuie` 14×, `pot` 12×, `poate` 9×, `am` 8.5×, against `trebuia` 6×,
-     * `el` 7× and the colloquial `o sa`, `nu sa`, `ca sa` at 3–4×. 8 is in the gap.
+     * It cannot be 64. The context table is counted on text that keeps its diacritics (`ro_bigrams.txt`,
+     * Leipzig news and Wikipedia without the sentences typed bare — `ngramcount.bare_sentence`), and on
+     * it the conjunctive still only reaches `o sa` 8×, `ca sa` 7× and `hai sa` 5×: a fifth of what is
+     * left is one writer's habit of typing `ă` and leaving out `â` and `î`. What keeps the two readings
+     * of `sa` apart is the kind of word before it. After a noun the corpus writes the possessive bare —
+     * `casa sa` 4.6 to one, `mașina sa` 2.8 to one, `ziua sa` always — and the sentence then agrees with
+     * what was typed, whatever the dominance. The conjunctive sits apart from it: `trebuie` 26×,
+     * `vreau` 25×, `putea` 30×, `pot` 21×, `trebuia` 20×, `vrea` 16×, `el` 12×, `o` 8×, `ca` 7×, `nu` 6×,
+     * `hai` 5×. 4 is under all of them and over every possessive.
      *
-     * With the sentence, 56.7 % of the accents left off come back instead of 51.3 %; of the words typed
-     * bare 0.51 % are rewritten instead of 0.43 %. That is a gain of 25 to 1, where 64× (`DOMINANCE`)
-     * would have brought back 53.1 %: `vrea`, `vrei` and `vor` are left bare, and so is `o sa`. Below 8
-     * the trade turns — 6× buys another half point of accents for another 0.03 % of bare words.
+     * With the sentence, 59.4 % of the accents left off come back instead of 51.4 %; of the words typed
+     * bare 0.45 % are rewritten instead of 0.33 %, and of the words typed correctly 0.33 % instead of
+     * 0.24 %. That is a gain of 20 to 1. Every step up to 8 only gives accents back — `hai sa`, `nu sa`
+     * and finally `o sa vad` — for a harm that stays below what the unfiltered table had at 8 (0.51 %
+     * and 0.37 %).
      */
-    const val RO_DOMINANCE = 8
+    const val RO_DOMINANCE = 4
 
     /** The dominance the sentence needs in [lang]: its own where the language was measured at one. */
     fun dominance(lang: String): Int = if (lang == "ro") RO_DOMINANCE else DOMINANCE
@@ -110,6 +113,18 @@ internal object AccentRestoration {
      * dictionary and left alone from then on (`isUsersOwnSpelling` in [LatinLanguageProvider]).
      */
     const val MIN_FREQ = 128
+
+    /**
+     * The same for Romanian, whose dictionary is counted on text with its diacritics and lists 80 000
+     * spellings where the old one, off subtitles, listed 55 000: the lowest step of its scale is a rarer
+     * word. On the held-out Wikipedia the floor of 128 brings back 85.5 % of the accents for 0.59 % of
+     * the bare words and 0.43 % of the correct ones rewritten; 150 brings back 80.8 % for 0.53 % and
+     * 0.38 %, and 170 68.7 % for 0.47 % and 0.34 %.
+     */
+    const val RO_MIN_FREQ = 150
+
+    /** The floor in [lang]: its own where the language was measured at one. */
+    fun minFreq(lang: String): Int = if (lang == "ro") RO_MIN_FREQ else MIN_FREQ
 
     /** How the corpus spelled the word after the previous one: [spelling], [count] of [total] times. */
     data class Evidence(val spelling: String, val count: Int, val total: Long)

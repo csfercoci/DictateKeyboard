@@ -1,0 +1,9 @@
+# Romanian bare spellings generate.py ro keeps as words of their own - see its --keep.
+#
+# Words are listed in lowercase, the form the frequency list is keyed by.
+#
+# A ratio of 16 to 1 reads as a misspelling nearly everywhere, but not for a name: `Ciuca` is a surname
+# of its own beside `Ciucă`, written 109 times mid-sentence in ron_news_2024_1M by writers who use their
+# diacritics elsewhere in the sentence, and Hunspell knows neither. Listed, so that the dictionary keeps
+# `Ciuca` and the keyboard never rewrites one into the other.
+ciuca

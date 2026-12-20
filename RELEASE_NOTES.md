@@ -11,6 +11,15 @@ Branch: `copilot/implementare-android-15-voice-optimization`
   - Removed the unconfirmed `navalnîi` corpus form; this release does not include the other unreviewed dictionary additions, which remain set aside for lexical review.
 - **Tests**
   - Extended `RomanianPredictionTest` to assert that the lowercase proper-name forms are absent and canonical capitalized forms are present.
+- **Romanian dictionary retrained without subtitle text (`ro.json`, `ro_case_mixed.txt`)**
+  - Frequencies come from Leipzig news 2024 and Wikipedia 2021, plus the EUR-Lex in-force Romanian HTML dump (20 Dec 2026). OpenSubtitles is not used. `dacă` stays, `daca` does not; `Ana`, `Alba` and `America` are stored capitalized.
+  - `ro_case_mixed.txt` is regenerated from that list against mid-sentence casing in the news corpus (652 words).
+- **Romanian context tables counted on text with its diacritics (`ro_bigrams.txt`, `ro_trigrams.txt`, `AccentRestoration`, `tools/glide-dict/ngramcount.py`)**
+  - The shipped bigram (150k) and trigram (100k) tables are counted from Leipzig news 2024 sentences. Wikipedia is used for dictionary frequencies, not for these tables.
+  - Romanian dominance for a silent accent swap drops from 8 to 4, so `sa` after `o`, `vrea`, `trebuia` and `hai` can come back as `să`.
+  - Held-out measurement: accents restored 56.7 % → 59.4 %, words typed bare and rewritten 0.51 % → 0.45 %, words typed correctly and rewritten 0.37 % → 0.33 %.
+- **Tests**
+  - `RomanianRestorationEvalTest` measures on the diacritic-clean holdout and asserts `o să`, `hai să`, `vrea să` and `văd` after `sa`.
 - **Version**
   - `projectVersionCode` 149 → 150, `projectVersionName` 6.5.6 → 6.5.7.
 

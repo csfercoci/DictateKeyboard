@@ -29,6 +29,8 @@ class RomanianAccentsTest {
         assertEquals("în", RomanianAccents.spellingOf("in"))
         assertEquals("deși", RomanianAccents.spellingOf("desi"))
         assertEquals("populație", RomanianAccents.spellingOf("populatie"))
+        assertEquals("șterg", RomanianAccents.spellingOf("sterg"))
+        assertEquals("șters", RomanianAccents.spellingOf("sters"))
     }
 
     @Test
@@ -51,6 +53,7 @@ class RomanianAccentsTest {
     fun `the restored spellings never carry a capital`() {
         RomanianAccents.SPELLINGS.forEach { (key, form) ->
             assertEquals(form.lowercase(), form, "$key → $form must be lowercase")
+            assertEquals(key, DictFold.foldKey("ro", form), "$key → $form must differ only in accents")
         }
     }
 

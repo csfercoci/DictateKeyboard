@@ -12,11 +12,13 @@ the way the #295 gate was tuned.
 
 Usage (from tools/glide-dict, after downloading a Leipzig holdout package):
 
-    python3 -c "import ngramcount; ngramcount.runs_path('ron_wikipedia_2021_1M', 'dist/corpora', 'holdout')"
+    python3 -c "import ngramcount; ngramcount.runs_path('ron_wikipedia_2021_1M', 'dist/corpora', 'holdout', 'ro')"
     python3 eval_accent_restoration.py --lang ro \
         --dict ../../app/src/main/assets/ime/dict/ro.json \
         --bigrams ../../app/src/main/assets/ime/dict/ro_bigrams.txt \
-        --holdout dist/corpora/ron_wikipedia_2021_1M-holdout.runs
+        --holdout dist/corpora/ron_wikipedia_2021_1M-holdout.clean.runs
+
+The `'ro'` argument leaves out the sentences typed without diacritics, as the shipped table's count did.
 """
 
 import argparse

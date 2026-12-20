@@ -1637,7 +1637,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             }
             // The usual floor for a silent swap, except where the restoration was measured without one.
             val restoreFloor =
-                if (index.lang in AccentRestoration.LANGS) AccentRestoration.MIN_FREQ else AUTOCORRECT_MIN_FREQ
+                if (index.lang in AccentRestoration.LANGS) AccentRestoration.minFreq(index.lang) else AUTOCORRECT_MIN_FREQ
             if (restorations.isNotEmpty()) {
                 // Keep the typed spelling tappable and left-most so the restoration can be bypassed (#150).
                 out[TYPED_WORD_KEY + key] = WordSuggestionCandidate(

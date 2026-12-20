@@ -1,0 +1,14 @@
+# Romanian spellings generate.py ro never lists - see its --exclude.
+#
+# The app's RomanianAccents table (app/src/main/kotlin/.../ime/nlp/latin/RomanianAccents.kt) restores
+# these keys itself, with rules of its own, and is tested on the dictionary *not* carrying them
+# (`every curated key is a word the Romanian dictionary does not carry`). In text with its diacritics the
+# bare spelling is still written a third as often as the accented one (`fă` 120, `fa` 254 - the imperative
+# is rare in the news, the abbreviation is not), so the accent-twin rule alone keeps them.
+fa       # -> fă
+maxima   # -> maxima
+vaca     # -> vacă
+fina     # -> fina
+
+# A slip the corpora keep making: the reflexive written with a diacritic on the s.
+ș-a

@@ -37,9 +37,10 @@ build-time casing oracle (their word lists are not redistributed — only OPUS-d
 restored case). Verify the per-language Hunspell licence before adding a language; ATTRIBUTION.md records
 which licence each one was taken under.
 """
-import sys, os, io, json, math, gzip, tarfile, hashlib, argparse, subprocess, tempfile, unicodedata, urllib.request
+import sys, os, io, json, math, gzip, tarfile, hashlib, argparse, subprocess, tempfile, unicodedata, urllib.request, shutil
 
 from wordfilter import drop_foreign_scripts, is_word, strip_arabic_marks
+from ngramcount import BARE_MARKERS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPUS = "https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/freq"
@@ -57,29 +58,48 @@ def get(url: str) -> bytes:
         return r.read()
 
 
-def load_leipzig_counts(pkg: str) -> dict:
+def load_leipzig_counts(pkg: str, drop_bare: str = "", holdout: bool = False) -> dict:
     """word → count from a Leipzig Corpora Collection package's `*-words.txt` (id ⇥ word ⇥ count).
 
     OPUS OpenSubtitles is the better register for a phone keyboard (people type the way they speak),
     but it barely covers some languages: Tamil yields 18,926 word types against Leipzig's 100k+. Where
     that is the case, the two are merged by relative frequency — see merge_counts.
     """
-    # The n-gram tools' corpus cache, so a package used for both is downloaded once.
-    from ngramcount import package_path
-    tar = tarfile.open(package_path(pkg, os.path.join(HERE, "dist", "corpora")), mode="r:gz")
-    name = next((m for m in tar.getnames() if m.endswith("-words.txt")), None)
-    if name is None:
-        raise SystemExit(f"error: -words.txt not found in {pkg}")
+    from ngramcount import HOLDOUT_EVERY, package_path, sentences
+    cache = os.path.join(HERE, "dist", "corpora")
     out: dict[str, int] = {}
-    for line in io.TextIOWrapper(tar.extractfile(name), encoding="utf-8", errors="replace"):
-        parts = line.rstrip("\n").split("\t")
-        if len(parts) < 3 or not parts[0].isdigit() or not parts[2].isdigit():
+    if not drop_bare and not holdout:
+        # The n-gram tools' corpus cache, so a package used for both is downloaded once.
+        tar = tarfile.open(package_path(pkg, cache), mode="r:gz")
+        name = next((m for m in tar.getnames() if m.endswith("-words.txt")), None)
+        if name is None:
+            raise SystemExit(f"error: -words.txt not found in {pkg}")
+        for line in io.TextIOWrapper(tar.extractfile(name), encoding="utf-8", errors="replace"):
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3 or not parts[0].isdigit() or not parts[2].isdigit():
+                continue
+            word = strip_arabic_marks(parts[1].strip().lower())
+            if not is_word(word):
+                continue
+            out[word] = out.get(word, 0) + int(parts[2])
+        sys.stderr.write(f"  leipzig {pkg}: {len(out)} distinct words\n")
+        return out
+    # Counted from the sentences instead of the package's word list, so that sentences written without
+    # their diacritics can be left out (see ngramcount.bare_sentence) and a held-out tenth kept unseen.
+    from ngramcount import bare_sentence
+    seen = dropped = 0
+    for sid, text in sentences(pkg, cache):
+        if holdout and sid % HOLDOUT_EVERY == 0:
             continue
-        word = strip_arabic_marks(parts[1].strip().lower())
-        if not is_word(word):
+        if drop_bare and bare_sentence(text, drop_bare):
+            dropped += 1
             continue
-        out[word] = out.get(word, 0) + int(parts[2])
-    sys.stderr.write(f"  leipzig {pkg}: {len(out)} distinct words\n")
+        for raw in text.split():
+            word = strip_arabic_marks(raw.lower().strip("\"'’‘“”()[]{}<>«»„.,;:!?…—–-"))
+            if is_word(word):
+                out[word] = out.get(word, 0) + 1
+                seen += 1
+    sys.stderr.write(f"  leipzig {pkg}: {seen} tokens, {len(out)} distinct words, {dropped} bare sentences skipped\n")
     return out
 
 
@@ -155,12 +175,26 @@ def load_opus_counts(opus_lang: str, top: int, recode: tuple = None) -> dict:
     return merged
 
 
-def rank(counts: dict, top: int) -> list:
-    """Return [(word, count), ...], most frequent first, in this language's own script, capped at [top]."""
-    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+def rank(counts: dict, top: int, min_count: int = 1) -> list:
+    """Return [(word, count), ...], most frequent first, in this language's own script, capped at [top].
+
+    [min_count] leaves out the sparse tail (a dozen thousand spellings seen under ten times in two
+    million sentences: slips like `ş-a`, beside `s-a` written 80 000 times)."""
+    ranked = sorted(((w, c) for w, c in counts.items() if c >= min_count), key=lambda kv: (-kv[1], kv[0]))
     kept = drop_foreign_scripts(ranked[: top * 2])[:top]
     sys.stderr.write(f"  frequencies: {len(counts)} distinct, keeping {len(kept)}\n")
     return kept
+
+
+def load_exclusions(path: str) -> set:
+    """Words that are never listed, one per line, `#` to the end of a line is a comment."""
+    out = set()
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            words = line.split("#", 1)[0].split()
+            out.update(words)
+    sys.stderr.write(f"  never listed ({os.path.basename(path)}): {len(out)} words\n")
+    return out
 
 
 def fetch_hunspell(dict_name: str, lo_dict: str) -> tuple:
@@ -194,17 +228,21 @@ def uses_title_case(words: list) -> bool:
     return not any("GEORGIAN" in s for s in scripts)
 
 
-def load_mid_sentence_forms(pkg: str) -> dict:
+def load_mid_sentence_forms(pkg: str, drop_bare: str = "", holdout: bool = False) -> dict:
     """lowercase word → {spelling: count}, counted only where no sentence starts, from a Leipzig package.
 
     A capital at the start of a sentence says nothing about the word, so the first token of every
     sentence, and the one after a full stop, colon, question or exclamation mark, is not counted.
     Reuses the n-gram tools' corpus cache, so a language built both ways downloads its package once.
     """
-    from ngramcount import EDGE_PUNCT, sentences
+    from ngramcount import EDGE_PUNCT, HOLDOUT_EVERY, bare_sentence, sentences
     cache = os.path.join(HERE, "dist", "corpora")
     forms: dict = {}
-    for _, text in sentences(pkg, cache):
+    for sid, text in sentences(pkg, cache):
+        if drop_bare and bare_sentence(text, drop_bare):
+            continue
+        if holdout and sid % HOLDOUT_EVERY == 0:
+            continue
         start = True
         for raw in text.split():
             tok = raw.strip(EDGE_PUNCT)
@@ -223,7 +261,7 @@ CORPUS_CASE_SHARE = 0.97
 CORPUS_CASE_MIN = 50
 
 
-def corpus_spelling(word: str, forms: dict):
+def corpus_spelling(word: str, forms: dict, share: float = None):
     """The spelling [word] has in the corpus mid-sentence, if that is a capitalised one used at least
     CORPUS_CASE_SHARE of the time — capitals at the start of each hyphenated part only (Wes-Kaap), so an
     abbreviation (OT, vC) or a single letter (R, J) is never taken."""
@@ -232,7 +270,8 @@ def corpus_spelling(word: str, forms: dict):
         return None
     form = max(counts, key=counts.get)
     total = sum(counts.values())
-    if total < CORPUS_CASE_MIN or counts[form] < CORPUS_CASE_SHARE * total or form == word:
+    if total < CORPUS_CASE_MIN or counts[form] < (CORPUS_CASE_SHARE if share is None else share) * total \
+            or form == word:
         return None
     parts = [p for p in form.split("-") if p]
     if not all(p[:1].isupper() and p[1:] == p[1:].lower() for p in parts):
@@ -253,19 +292,32 @@ def hunspell_checker(dict_name: str, lo_dict: str = ""):
     open(os.path.join(tmp, "d.dic"), "wb").write(dic)
     open(os.path.join(tmp, "d.aff"), "wb").write(aff)
 
-    def rejected(cands: list) -> set:
-        """
-        Return the set of cands that hunspell considers misspelled. Uses `hunspell -l` (list only the
-        unknown words, no correction suggestions) — orders of magnitude faster than `-a` on tens of
-        thousands of words, and alignment-proof since we test set membership rather than line order.
-        """
-        proc = subprocess.run(
-            ["hunspell", "-l", "-d", os.path.join(tmp, "d"), "-i", "utf-8"],
-            input="\n".join(cands) + "\n", capture_output=True, text=True,
-        )
-        return set(proc.stdout.split("\n")) - {""}
+    if shutil.which("hunspell"):
+        def rejected(cands: list) -> set:
+            """
+            Return the set of cands that hunspell considers misspelled. Uses `hunspell -l` (list only the
+            unknown words, no correction suggestions) — orders of magnitude faster than `-a` on tens of
+            thousands of words, and alignment-proof since we test set membership rather than line order.
+            """
+            proc = subprocess.run(
+                ["hunspell", "-l", "-d", os.path.join(tmp, "d"), "-i", "utf-8"],
+                input="\n".join(cands) + "\n", capture_output=True, text=True,
+            )
+            return set(proc.stdout.split("\n")) - {""}
 
-    return rejected
+        return rejected
+
+    # No hunspell binary on this machine: the same dictionary read by spylls (pip install spylls), a
+    # pure-Python Hunspell. Slower, and answered one word at a time.
+    try:
+        from spylls.hunspell import Dictionary
+    except ImportError:
+        sys.stderr.write("  WARN no hunspell binary and no spylls; keeping all words lowercase\n")
+        return None
+    with open(os.path.join(tmp, "d.dic"), "ab") as f:
+        f.write(b"\n")
+    dictionary = Dictionary.from_files(os.path.join(tmp, "d"))
+    return lambda cands: {c for c in cands if not dictionary.lookup(c)}
 
 
 def fold_accents(word: str) -> str:
@@ -288,9 +340,18 @@ TWIN_ADD_MIN = 3   # sightings a missing bare spelling needs in clean text befor
 CONTAMINATION_GAP = 28
 
 
-def settle_accent_twins(words: list, oracle: dict, clean: dict, rejected) -> list:
+def settle_accent_twins(words: list, oracle: dict, clean: dict, rejected, add_missing: bool = True,
+                        keep: set = frozenset()) -> list:
     """Decide, for a language whose accents the keyboard folds away, which spellings *without* accents are
     words of their own. Returns the word list with the additions; drops go straight out of [oracle].
+
+    [add_missing] is off when the frequencies themselves were counted on text with its diacritics
+    (--clean): the list already says how often a bare spelling is written, and a rare one Hunspell
+    accepts (`fa`, `s-a` in Romanian: an abbreviation and a torn-off pronoun) is not a word to type.
+
+    [keep] names bare spellings that stay whatever the ratio says: a surname that exists beside its
+    accented namesake (`Ciuca` beside `Ciucă`, written a hundred times in the news by people who write
+    their ă elsewhere) is not a misspelling, and dropping it would make the keyboard "correct" it.
 
     The keyboard restores an accent only where the bare spelling is not itself a word, so this list is
     what decides it. OpenSubtitles gets it wrong in both directions, because a good share of its Polish
@@ -314,7 +375,8 @@ def settle_accent_twins(words: list, oracle: dict, clean: dict, rejected) -> lis
         groups.setdefault(fold_accents(w), []).append(w)
     # CONTAMINATION_GAP in the units of to_json's scale, as a difference of log counts.
     span = (math.log(max(kept.values())) - math.log(min(kept.values()))) or 1.0
-    min_log_gap = CONTAMINATION_GAP * span / 127
+    # With counts of their own from clean text the gap adds nothing: the ratio alone decides.
+    min_log_gap = 0.0 if not add_missing else CONTAMINATION_GAP * span / 127
     dropped = 0
     candidates = {}
     for key, spellings in groups.items():
@@ -323,11 +385,13 @@ def settle_accent_twins(words: list, oracle: dict, clean: dict, rejected) -> lis
             continue
         twin = max(marked, key=lambda w: clean.get(w, 0))
         best = clean.get(twin, 0)
-        if key in kept:
+        if key in kept and key not in keep:
             if (best >= TWIN_MIN and best >= TWIN_RATIO * max(clean.get(key, 0), 1)
                     and math.log(kept[twin]) - math.log(kept[key]) >= min_log_gap):
                 del oracle[key]
                 dropped += 1
+        if not add_missing:
+            continue
         elif clean.get(key, 0) >= TWIN_ADD_MIN and TWIN_RATIO * clean[key] >= best:
             candidates[key] = twin
     bad = rejected(list(candidates)) if candidates else set()
@@ -349,7 +413,7 @@ def settle_accent_twins(words: list, oracle: dict, clean: dict, rejected) -> lis
 
 
 def build_case_oracle(words: list, dict_name: str, lo_dict: str = "", corpus_forms: dict = None,
-                      corpus_exclude: set = frozenset()) -> dict:
+                      corpus_exclude: set = frozenset(), keep: set = frozenset()) -> dict:
     """
     Map each lowercase word to its correct case via hunspell (word→cased). Words that hunspell rejects in
     *both* cases are omitted (they are OPUS subtitle noise: typos, foreign/Swiss spellings like "gross",
@@ -363,6 +427,9 @@ def build_case_oracle(words: list, dict_name: str, lo_dict: str = "", corpus_for
     simple forms, that spelling is tried instead, which keeps hyphenated names (Suid-Afrika) that
     capitalising the first letter alone could never produce. [corpus_exclude] holds the words the corpus
     gets wrong: common nouns that are also the name of a newspaper, a team or a family (smit, maroela).
+    [keep] holds bare spellings that must survive as their own word even though the corpus writes them
+    another way part of the time (ro.keep.txt): there the capitalised spelling is taken from a 60 % share
+    instead of 97 %.
     """
     if not uses_title_case(words):
         sys.stderr.write("  (script has no title case: keeping every word lowercase)\n")
@@ -389,12 +456,14 @@ def build_case_oracle(words: list, dict_name: str, lo_dict: str = "", corpus_for
     )
     if corpus_forms:
         spelled = {w: f for w in lowers if w not in corpus_exclude
-                   and (f := corpus_spelling(w, corpus_forms)) is not None
+                   and (f := corpus_spelling(w, corpus_forms, 0.6 if w in keep else None)) is not None
                    and oracle.get(w, w) == w}
         bad_spelled = rejected(list(spelled.values()))
         recased = rescued = 0
         for w, f in spelled.items():
-            if f in bad_spelled:
+            if f in bad_spelled and w not in keep:
+                continue
+            if w in keep and f == w:
                 continue
             if w in oracle:
                 recased += 1
@@ -450,9 +519,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("lang")
     ap.add_argument("--opus", default=None)
-    ap.add_argument("--leipzig", default="",
+    ap.add_argument("--leipzig", action="append", default=[],
                     help="Leipzig Corpora package basename (e.g. tam_wikipedia_2021_1M) to merge into the "
-                         "OPUS frequencies; use where OpenSubtitles barely covers the language")
+                         "OPUS frequencies; use where OpenSubtitles barely covers the language. May be given "
+                         "several times; every package after the first contributes only its training nine "
+                         "tenths, so its held-out tenth stays unseen")
     ap.add_argument("--no-opus", action="store_true",
                     help="use only --leipzig as the frequency source")
     ap.add_argument("--fix-opus-encoding", default="",
@@ -464,6 +535,14 @@ def main():
                          "takes precedence over --dict, for languages wooorm does not cover")
     ap.add_argument("--name", default="<DisplayName>")
     ap.add_argument("--top", type=int, default=50000)
+    ap.add_argument("--min-count", type=int, default=1,
+                    help="leave out words seen fewer than this many times (the sparse tail of a corpus)")
+    ap.add_argument("--exclude", default="",
+                    help="file of words that are never listed, one per line — spellings another part of the "
+                         "keyboard already owns (ro.exclude.txt: keys of the app's RomanianAccents table)")
+    ap.add_argument("--keep", default="",
+                    help="file of bare spellings the accent-twin rule must not drop - a name that is its "
+                         "own word, written plain by writers who use their diacritics (ro.keep.txt: `Ciuca`)")
     ap.add_argument("--out", default=".")
     ap.add_argument("--corpus-case", default="",
                     help="Leipzig package whose mid-sentence spellings decide the casing where the Hunspell "
@@ -478,26 +557,43 @@ def main():
                     help="skip the Hunspell casing/filter (OPUS frequencies only, all lowercase) — use for "
                          "languages whose Hunspell dictionary has an incompatible licence (e.g. AGPL/CC-BY-SA) "
                          "or that have none at all")
+    ap.add_argument("--clean", default="",
+                    help="a language in ngramcount.BARE_MARKERS (ro): count the Leipzig sentences, not the "
+                         "package word lists, and leave out the sentences written without their diacritics, "
+                         "so that the frequencies describe text as it is correctly written")
     args = ap.parse_args()
 
     recode = tuple(args.fix_opus_encoding.split(":", 1)) if args.fix_opus_encoding else None
     if recode and len(recode) != 2:
         raise SystemExit("--fix-opus-encoding takes 'STORED:READ', e.g. iso8859_4:latin1")
     opus = {} if args.no_opus else load_opus_counts(args.opus or args.lang, args.top, recode)
-    leipzig = load_leipzig_counts(args.leipzig) if args.leipzig else {}
-    words = rank(merge_counts(opus, leipzig), args.top)
+    if args.clean and args.clean not in BARE_MARKERS:
+        raise SystemExit(f"--clean {args.clean}: no bare-marker list for that language (ngramcount.BARE_MARKERS)")
+    leipzig = merge_counts(*[
+        load_leipzig_counts(p, args.clean, i > 0) for i, p in enumerate(args.leipzig)
+    ]) if args.leipzig else {}
+    if args.exclude:
+        excluded = load_exclusions(args.exclude)
+        leipzig = {w: c for w, c in leipzig.items() if w not in excluded}
+    words = rank(merge_counts(opus, leipzig), args.top, args.min_count)
     if not words:
         raise SystemExit("no frequency data (wrong --opus code / --leipzig package?)")
     if args.no_hunspell:
         sys.stderr.write("  (Hunspell skipped: OPUS-only, lowercase)\n")
         oracle = {w: w for w, _ in words}
     else:
-        forms = load_mid_sentence_forms(args.corpus_case) if args.corpus_case else None
+        forms = load_mid_sentence_forms(args.corpus_case, args.clean, args.leipzig.index(args.corpus_case) > 0) \
+            if args.corpus_case else None
         exclude = {w.strip() for w in args.corpus_case_exclude.split(",") if w.strip()}
-        oracle = build_case_oracle(words, args.dict or args.lang, args.lo_dict, forms, exclude)
+        oracle = build_case_oracle(words, args.dict or args.lang, args.lo_dict, forms, exclude,
+                                   load_exclusions(args.keep) if args.keep else set())
         if args.accent_twins:
-            words = settle_accent_twins(words, oracle, load_leipzig_counts(args.accent_twins),
-                                        hunspell_checker(args.dict or args.lang, args.lo_dict))
+            words = settle_accent_twins(words, oracle,
+                                        load_leipzig_counts(args.accent_twins, args.clean,
+                                                            args.leipzig.index(args.accent_twins) > 0),
+                                        hunspell_checker(args.dict or args.lang, args.lo_dict),
+                                        add_missing=not args.clean,
+                                         keep=load_exclusions(args.keep) if args.keep else set())
     data = to_json(words, oracle)
 
     os.makedirs(args.out, exist_ok=True)

@@ -16,7 +16,7 @@ used: that file holds pre-computed adjacent *pairs* and can say nothing about tr
 therefore recounted from the sentences too, so that a bigram and the trigram backing off to it are
 counted the same way and their scores stay comparable.
 """
-import sys, os, io, tarfile, urllib.request, heapq
+import sys, os, io, tarfile, urllib.request, heapq, unicodedata
 from collections import Counter
 
 from wordfilter import is_word, strip_arabic_marks
@@ -37,6 +37,44 @@ SHARDS = 8
 # `-` belong inside a word ("don't", "well-known") and is_word refuses them at either edge, so a
 # quoted word would otherwise be thrown away along with the pair it stands in.
 EDGE_PUNCT = "\"'’‘“”()[]{}<>«»„.,;:!?…—–-"
+
+# Languages whose text is often typed without its diacritics, and for each the folded forms of words
+# whose accented spelling is the only word behind the letters (`și`; a bare `si` means nothing).
+BARE_MARKERS = {
+    "ro": {
+        "si", "imi", "iti", "il", "cand", "pana", "asa", "maine", "inca", "stiri", "carti", "romania",
+        "viata", "castiga", "sanse", "reprezinta",
+    },
+}
+
+
+def strip_accents(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+
+
+def bare_sentence(text: str, lang: str) -> bool:
+    """True when [text] was written without the diacritics [lang] uses — see [BARE_MARKERS].
+
+    About 3 % of the Romanian news corpus (6.5 % of its `și`, `îmi`, `când`…) is typed bare, and that
+    is enough to flatten the evidence the keyboard restores an accent from: `o să` stands to `o sa`
+    as 3.9 to 1 over the whole corpus and as 47 to 1 over the sentences that keep their diacritics.
+    A sentence goes only when it writes one of the marker words bare and carries no accented letter
+    at all, so text that merely has no diacritic to write is kept.
+    """
+    markers = BARE_MARKERS.get(lang)
+    if not markers:
+        return False
+    seen = False
+    for raw in text.split():
+        tok = strip_arabic_marks(raw.lower().strip(EDGE_PUNCT))
+        if not tok or not is_word(tok):
+            continue
+        folded = strip_accents(tok)
+        if folded != tok:
+            return False
+        if folded in markers:
+            seen = True
+    return seen
 
 
 def package_path(pkg: str, cache: str) -> str:
@@ -100,38 +138,46 @@ def windows(text: str):
         yield run
 
 
-def runs_path(pkg: str, cache: str, slice_: str) -> str:
+def runs_path(pkg: str, cache: str, slice_: str, drop_bare: str = "") -> str:
     """Tokenise the package once into a plain file of word runs, one run per line.
 
     Counting reads this file [SHARDS] times, and re-running the tokeniser (and gzip) for each of
     those passes is most of the wall clock. `slice_` is `train` (everything but the held-out
     sentences), `holdout` (only those), or `all` (the whole corpus — what the generator ships from).
+    `drop_bare` is a language code: with one, sentences written without its diacritics
+    ([bare_sentence]) are left out, and the file is named `...-<slice>.clean.runs` so the unfiltered
+    one stays beside it.
     """
-    out = os.path.join(cache, f"{pkg}-{slice_}.runs")
+    out = os.path.join(cache, f"{pkg}-{slice_}{'.clean' if drop_bare else ''}.runs")
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out
     # dist/ is gitignored and gets cleared to free space, so the cache directory cannot be assumed.
     os.makedirs(cache, exist_ok=True)
     sys.stderr.write(f"  tokenising {pkg} [{slice_}]\n")
     tmp = out + ".tmp"
-    n = 0
+    n = dropped = 0
     with open(tmp, "w", encoding="utf-8") as f:
         for sid, text in sentences(pkg, cache):
             held = sid % HOLDOUT_EVERY == 0
             if (slice_ == "train" and held) or (slice_ == "holdout" and not held):
                 continue
+            if drop_bare and bare_sentence(text, drop_bare):
+                dropped += 1
+                continue
             for run in windows(text):
                 f.write(" ".join(run) + "\n")
                 n += 1
     os.replace(tmp, out)
-    sys.stderr.write(f"  {n} runs\n")
+    sys.stderr.write(f"  {n} runs · {dropped} sentences without diacritics dropped\n")
     return out
 
 
 def runs(path: str):
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            yield line.split()
+    """Yield the runs of one runs file, or of several in turn when [path] is a list."""
+    for p in (path if isinstance(path, (list, tuple)) else [path]):
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                yield line.split()
 
 
 def count_ngrams(path: str, keep_bi: int, keep_tri: int, want_uni: bool = False):

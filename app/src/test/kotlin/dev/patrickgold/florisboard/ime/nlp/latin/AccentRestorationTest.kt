@@ -109,8 +109,9 @@ class AccentRestorationTest {
         // word, and the possessive and the colloquial future sit just under the line that does work.
         assertTrue(AccentRestoration.mayReplace(evidence("să", 1549, 1650), "ro"))
         assertTrue(AccentRestoration.mayReplace(evidence("să", 128, 143), "ro"))
-        assertFalse(AccentRestoration.mayReplace(evidence("să", 2374, 2682), "ro"))
-        assertFalse(AccentRestoration.mayReplace(evidence("să", 3089, 3872), "ro"))
+        assertTrue(AccentRestoration.mayReplace(evidence("să", 2374, 2682), "ro"))
+        assertTrue(AccentRestoration.mayReplace(evidence("să", 3238, 3639), "ro"))
+        assertFalse(AccentRestoration.mayReplace(evidence("să", 76, 103), "ro"))
         // The count floor is shared, and Polish keeps its own line.
         assertFalse(AccentRestoration.mayReplace(evidence("să", 36, 36), "ro"))
         assertFalse(AccentRestoration.mayReplace(evidence("să", 1549, 1650), "pl"))

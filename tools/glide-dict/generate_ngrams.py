@@ -27,7 +27,7 @@ Prints the two catalog lines on success, for pasting into BigramCatalog.kt / Tri
 """
 import os, sys, argparse
 
-from ngramcount import count_ngrams, runs_path, write_table
+from ngramcount import BARE_MARKERS, count_ngrams, runs_path, write_table
 
 # Which Leipzig package each language is built from. generate_bigrams.py had this table too and it
 # only ever held nine of the forty-one shipped languages, so the record of what most files were built
@@ -42,6 +42,7 @@ KNOWN_PACKAGES = {
     "hi": "hin_news_2022_1M",
     "id": "ind_news_2022_1M",
     "nl": "nld_news_2023_1M",
+    "ro": "ron_news_2024_1M",
     "ta": "tam_wikipedia_2021_1M",
     "ur": "urd_newscrawl_2016_1M",
 }
@@ -50,21 +51,32 @@ KNOWN_PACKAGES = {
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("lang", help="output language code, e.g. de")
-    ap.add_argument("--pkg", help="Leipzig package basename; defaults to the recorded one")
+    ap.add_argument("--pkg", action="append",
+                    help="Leipzig package basename; defaults to the recorded one. Give it more than "
+                         "once to count several corpora into one table: the first is read whole, the "
+                         "rest only as the training slice, so the held-out tenth of those stays text "
+                         "the table has never seen and the eval can still measure on it.")
     ap.add_argument("--bigrams", type=int, default=150_000)
     ap.add_argument("--trigrams", type=int, default=100_000)
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "dist"))
     ap.add_argument("--cache", default=os.path.join(os.path.dirname(__file__), "dist", "corpora"))
     a = ap.parse_args()
 
-    pkg = a.pkg or KNOWN_PACKAGES.get(a.lang)
-    if not pkg:
+    pkgs = a.pkg or ([KNOWN_PACKAGES[a.lang]] if a.lang in KNOWN_PACKAGES else None)
+    if not pkgs:
         sys.exit(f"error: no package recorded for {a.lang} — pass --pkg")
+    # A language typed without its diacritics gets its bare sentences left out, in the generator and
+    # in the eval alike — the filter lives in ngramcount for exactly that reason.
+    bare = a.lang if a.lang in BARE_MARKERS else ""
 
-    sys.stderr.write(f"counting {pkg} for {a.lang}\n")
+    for pkg in pkgs:
+        sys.stderr.write(f"counting {pkg} for {a.lang}\n")
     # The whole corpus, not the training slice: the held-out tenth exists so a measurement has text
-    # its tables have never seen, and there is nothing to hold out from a table that ships.
-    _, bi, tri, n = count_ngrams(runs_path(pkg, a.cache, "all"), a.bigrams, a.trigrams)
+    # its tables have never seen, and there is nothing to hold out from a table that ships — except
+    # from an additional corpus, whose held-out tenth the eval measures on.
+    paths = [runs_path(pkgs[0], a.cache, "all", bare)]
+    paths += [runs_path(pkg, a.cache, "train", bare) for pkg in pkgs[1:]]
+    _, bi, tri, n = count_ngrams(paths, a.bigrams, a.trigrams)
     sys.stderr.write(f"  {n} runs · {len(bi)} bi · {len(tri)} tri\n")
 
     for kind, counts, top, cls in (("bigrams", bi, a.bigrams, "BigramDict"),
@@ -75,6 +87,9 @@ def main():
         # check fails against the new file, and because ensureDownloaded runs on every subtype
         # activation it re-fetches and discards those megabytes over and over.
         name = f"{a.lang}_{kind}_{top // 1000}k.txt"
+        if bare:
+            # A filtered table is a different table: the catalog's byte size must not match the old one.
+            name = f"{a.lang}_{kind}_{top // 1000}k.clean.txt"
         path = os.path.join(a.out, name)
         size, entries, sha = write_table(counts, top, path)
         sys.stderr.write(f"  wrote {path} ({size} bytes, {entries} entries)\n")
