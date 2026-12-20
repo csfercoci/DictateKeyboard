@@ -33,6 +33,23 @@ class RomanianAccentsTest {
         assertEquals("șters", RomanianAccents.spellingOf("sters"))
     }
 
+
+    @Test
+    fun `common Romanian noun gender ranks matching adjective forms`() {
+        assertEquals(RomanianWordGender.Gender.FEMININE, RomanianWordGender.genderOf("casa"))
+        assertEquals(RomanianWordGender.Gender.MASCULINE, RomanianWordGender.genderOf("baiat"))
+        assertEquals(RomanianWordGender.Gender.NEUTER, RomanianWordGender.genderOf("copil"))
+        assertEquals(
+            listOf("frumoasă", "bună", "mică", "nouă", "mare"),
+            RomanianPhrases.suggestions(listOf("casa")).values.drop(3),
+        )
+        assertEquals(
+            listOf("frumos", "bun", "mic", "nou", "mare"),
+            RomanianPhrases.suggestions(listOf("baiat")).values.toList(),
+        )
+        assertTrue(RomanianPhrases.suggestions(listOf("necunoscut")).isEmpty())
+    }
+
     @Test
     fun `a bare spelling that is itself a Romanian word is left to the sentence`() {
         assertNull(RomanianAccents.spellingOf("sa"))

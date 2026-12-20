@@ -116,8 +116,17 @@ internal object RomanianPhrases {
     /** [context] contains the last three folded words, or fewer at the start of a clause. */
     fun suggestions(context: List<String>): Map<String, String> {
         val key = context.joinToString(" ")
-        if (context.size <= 2) return openings[key] ?: continuations[key].orEmpty()
-        return continuations[key] ?: continuations[key.substringAfter(' ')].orEmpty()
+        val explicit = if (context.size <= 2) {
+            openings[key] ?: continuations[key].orEmpty()
+        } else {
+            continuations[key] ?: continuations[key.substringAfter(' ')].orEmpty()
+        }
+        val agreement = context.lastOrNull()?.let(RomanianWordGender::adjectiveSuggestions).orEmpty()
+        if (agreement.isEmpty()) return explicit
+        return buildMap {
+            putAll(explicit)
+            for (word in agreement) putIfAbsent(fold(word), word)
+        }
     }
 
     /** The learned store keeps literal spellings in frequency order. Compare all sources
