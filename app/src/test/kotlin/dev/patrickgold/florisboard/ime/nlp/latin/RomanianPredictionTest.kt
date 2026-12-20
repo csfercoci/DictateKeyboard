@@ -56,7 +56,11 @@ class RomanianPredictionTest {
         assertEquals("să", first("putem"))
         assertEquals("să", first("trebuie"))
         assertEquals("sa", first("casa"))
+        assertEquals("mă", first("să"))
+        assertEquals("duc", first("să mă"))
+        assertEquals("la", first("mă duc"))
         assertEquals(listOf("sa", "mea", "ta"), RomanianPhrases.suggestions(listOf("cartea")).values.toList())
+        assertEquals("mă", RomanianPhrases.completion(listOf("sa"), "ma", setOf("ma", "mă"))?.value)
     }
 
     @Test
