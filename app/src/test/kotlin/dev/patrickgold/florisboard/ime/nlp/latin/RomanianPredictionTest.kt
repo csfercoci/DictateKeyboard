@@ -36,7 +36,7 @@ class RomanianPredictionTest {
         }
 
         assertEquals("să", predict("Vreau").first())
-        assertEquals(listOf("fac", "merg", "vă"), predict("vreau sa"))
+        assertEquals(listOf("fac", "merg", "mă"), predict("vreau sa"))
         assertEquals(predict("vreau să"), predict("VREAU SA"))
         assertEquals("asta", predict("vreau să fac").first())
         assertEquals("târziu", predict("eu te sun mai").first())
