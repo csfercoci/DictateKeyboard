@@ -24,31 +24,49 @@ class ContactCompletionTest {
             text or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
         )) assertNull(query(type, "ana@example"))
         for (type in listOf(email, text, InputType.TYPE_CLASS_PHONE)) {
-            assertNull(query(type, "1234", privateField = true))
+            assertNull(query(type, "ana", privateField = true))
         }
     }
 
     @Test
+    fun onlyEmailAddressesAreOffered() {
+        assertNull(query(InputType.TYPE_CLASS_PHONE, "+40723123"))
+        assertNull(query(text or InputType.TYPE_TEXT_VARIATION_PERSON_NAME, "Ana"))
+        assertNull(query(text or InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS, "Ana"))
+        assertEquals("ana", query(email, "ana")?.prefix)
+        assertEquals("ana", query(text or InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, "ana")?.prefix)
+        assertEquals("ana", query(text, "Bună ana")?.prefix)
+        assertEquals("ana@ex", query(text, "Scrie la ana@ex")?.prefix)
+        assertNull(query(text, "ana", "lia"))
+    }
+
+    @Test
     fun matchesRomanianNamesAndAddressesWithoutReplacingPreviousRecipients() {
-        val entry = ContactEntry("Ștefan Ionescu", "work@example.com", ContactField.EMAIL)
+        val entry = ContactEntry("Ștefan Ionescu", "work@example.com")
         for (prefix in listOf("stef", "Ion", "WORK@", "work@ex")) {
             val q = query(email, "first@example.org, $prefix")!!
             assertEquals(prefix, q.prefix)
             assertTrue(entry.matches(q))
         }
         assertFalse(entry.matches(query(email, "work@example.com")!!))
-        assertEquals(ContactField.EMAIL, query(text, "Scrie la ana@ex")?.field)
-        assertEquals(ContactField.EMAIL, query(text or InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, "ana")?.field)
-        assertEquals(ContactField.NAME, query(text, "Bună Ana")?.field)
     }
 
     @Test
-    fun phoneFormattingAndMinimumLengths() {
-        val phone = InputType.TYPE_CLASS_PHONE
-        assertTrue(ContactEntry("Ana", "+40 723-123", ContactField.PHONE).matches(query(phone, "+40 72")!!))
-        assertNull(query(phone, "+40"))
-        assertNull(query(text, "a"))
-        assertNull(query(text, "ana", "lia"))
-        assertNull(query(InputType.TYPE_CLASS_NUMBER, "1234"))
+    fun prefixCheckSurvivesUnreliableEditorReads() {
+        val prefix = "ana@ex"
+        // The exact editor answer is authoritative, and an answer that also carries the text before
+        // the prefix still proves the cursor is right after it.
+        assertTrue(contactPrefixStillMatches(prefix, prefix, "stale", "after", "snapshot"))
+        assertTrue(contactPrefixStillMatches(prefix, "Scrie ana@ex", "stale", "after", "snapshot"))
+        // Chromium/vendor input connections can answer non-null but wrong; the snapshot still counts.
+        assertTrue(contactPrefixStillMatches(prefix, "", "Scrie ana@ex", "after", "after"))
+        assertTrue(contactPrefixStillMatches(prefix, "altceva", "Scrie ana@ex", "after", "after"))
+        assertTrue(contactPrefixStillMatches(prefix, null, "Scrie ana@ex", "after", "after"))
+        // No insert when the text moved on, the text after changed, or neither answer confirms it.
+        assertFalse(contactPrefixStillMatches(prefix, "ana@exg", "Scrie ana@ex", "after", "after"))
+        assertFalse(contactPrefixStillMatches(prefix, "Scrie ana@exg", "Scrie ana@exg", "after", "after"))
+        assertFalse(contactPrefixStillMatches(prefix, null, "Scrie ana@exg", "after", "after"))
+        assertFalse(contactPrefixStillMatches(prefix, null, "Scrie ana@ex", "after!", "after"))
+        assertFalse(contactPrefixStillMatches(prefix, "altceva", "Scrie altceva", "after", "after"))
     }
 }

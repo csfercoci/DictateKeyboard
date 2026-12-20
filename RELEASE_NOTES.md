@@ -13,9 +13,13 @@ Branch: `copilot/implementare-android-15-voice-optimization`
   - The foreign-language guard (kept for Polish issue #190) used to block a Romanian restore whenever the bare spelling is also an English or German word: `si`, `in`, `daca`, `tau`, `il`, `isi` and about thirty more now restore to `și`, `în`, `dacă`, `tău`, `îl`, `își` even with English typing enabled alongside.
   - About a hundred words missing from the bundled dictionary (`deși`, `populație`, `același`, `șofer`, `sunteți`, `câți`, `președinte`, …) are supplied by a curated list: they restore, count as known, and stop being offered "corrections".
   - Curation keeps the safety rails: bare spellings that are Romanian words (`sa`, `ca`, `fata`) still wait for the sentence, and proper nouns (`Jack`, `New`) and English words (`is`, `cream`) are never touched.
+- **Contact suggestions are e-mail-only, and tapping one inserts it (`ContactCompletion`, `ContactSuggestions`)**
+  - Only `ContactsContract.CommonDataKinds.Email` rows are read from the address book. A contact's display name is used solely to find the matching address; names and phone numbers are no longer offered as suggestions.
+  - The tap-time prefix check now falls back to the editor's current content whenever `getTextBeforeCursor` returns a non-null but stale/wrong answer (Chromium/WebView and several vendor input connections do this), instead of silently dropping the tap. The field check also tolerates Android replacing the `EditorInfo` object for the same field, and broken input-connection reads/writes are caught instead of taking the tap down with them.
 - **Tests**
   - Added `WordSplitTest.kt`: the split at the stray letter, the frequency tiebreak, casing kept, and the rejected shapes (single-letter sides, non-stray letters, no dictionary word).
   - Added `RomanianAccentsTest.kt`: what the list restores and what it leaves alone, that it never collides with a dictionary key, and that its frequency is above the auto-commit floor.
+  - Extended `ContactCompletionTest`: e-mail-only lookup contexts (phone and name-specific fields ignored), and the non-null-but-wrong `getTextBeforeCursor` fallback used before inserting a tapped address.
 - **Version**
   - `projectVersionCode` 148 → 149, `projectVersionName` 6.5.5 → 6.5.6.
 

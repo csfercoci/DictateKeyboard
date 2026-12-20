@@ -2877,6 +2877,6 @@
     <string name="translate__failed">Translation failed</string>
     <string name="translate__unsupported">Translation is not available on this device</string>
     <string name="contact_suggestions_title">Contact suggestions</string>
-    <string name="contact_suggestions_off">Off · Tap to allow local suggestions for names, email addresses and phone numbers. Contacts stay on this device.</string>
-    <string name="contact_suggestions_on">On · Tap to stop suggesting contacts. Hidden in passwords and incognito mode.</string>
+    <string name="contact_suggestions_off">Off · Tap to allow local e-mail address suggestions from your contacts. Contacts stay on this device.</string>
+    <string name="contact_suggestions_on">On · Tap to stop suggesting e-mail addresses from contacts. Hidden in passwords and incognito mode.</string>
 </resources>

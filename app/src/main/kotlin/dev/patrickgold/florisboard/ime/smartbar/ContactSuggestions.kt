@@ -14,9 +14,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.editorInstance
+import dev.patrickgold.florisboard.ime.dictionary.CONTACT_QUERY_MAX_PREFIX
 import dev.patrickgold.florisboard.ime.dictionary.ContactEntry
-import dev.patrickgold.florisboard.ime.dictionary.ContactField
+import dev.patrickgold.florisboard.ime.dictionary.contactPrefixStillMatches
 import dev.patrickgold.florisboard.ime.dictionary.contactQuery
+import dev.patrickgold.florisboard.ime.editor.FlorisEditorInfo
 import dev.patrickgold.florisboard.ime.nlp.WordSuggestionCandidate
 import dev.patrickgold.florisboard.keyboardManager
 import dev.patrickgold.jetpref.datastore.model.collectAsState
@@ -31,24 +33,20 @@ import kotlinx.coroutines.withContext
 private fun Context.canReadContacts() =
     checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
-// Only fetch the relevant kind of data. Keystrokes never go into a provider query.
-private suspend fun Context.readEntries(field: ContactField): List<ContactEntry> = withContext(Dispatchers.IO) {
-    val mime = when (field) {
-        ContactField.EMAIL -> Kind.Email.CONTENT_ITEM_TYPE
-        ContactField.PHONE -> Kind.Phone.CONTENT_ITEM_TYPE
-        ContactField.NAME -> Kind.StructuredName.CONTENT_ITEM_TYPE
-    }
+// Only e-mail rows are read. Keystrokes never go into a provider query.
+private suspend fun Context.readEmailEntries(): List<ContactEntry> = withContext(Dispatchers.IO) {
     val rows = mutableListOf<ContactEntry>()
     try {
         contentResolver.query(
-            Data.CONTENT_URI, arrayOf(Data.DISPLAY_NAME_PRIMARY, Data.DATA1),
-            "${Data.MIMETYPE} = ?", arrayOf(mime), "${Data.DISPLAY_NAME_PRIMARY} COLLATE LOCALIZED ASC",
+            Data.CONTENT_URI, arrayOf(Data.DISPLAY_NAME_PRIMARY, Kind.Email.ADDRESS),
+            "${Data.MIMETYPE} = ?", arrayOf(Kind.Email.CONTENT_ITEM_TYPE),
+            "${Data.DISPLAY_NAME_PRIMARY} COLLATE LOCALIZED ASC",
         )?.use { cursor ->
             while (cursor.moveToNext()) {
                 currentCoroutineContext().ensureActive()
                 val name = cursor.getString(0).orEmpty().trim()
-                val value = if (field == ContactField.NAME) name else cursor.getString(1).orEmpty().trim()
-                if (value.isNotEmpty() && value.none(Char::isISOControl)) rows.add(ContactEntry(name, value, field))
+                val value = cursor.getString(1).orEmpty().trim()
+                if (value.isNotEmpty() && value.none(Char::isISOControl)) rows.add(ContactEntry(name, value))
             }
         }
         rows
@@ -60,8 +58,20 @@ private suspend fun Context.readEntries(field: ContactField): List<ContactEntry>
 
 internal class ContactOffer(val candidate: WordSuggestionCandidate, val accept: () -> Unit)
 
+/**
+ * Whether [current] still describes the field [captured] was composed for. The EditorInfo object
+ * can be replaced for the same field, so identity is only the fast path.
+ */
+private fun isSameContactField(captured: FlorisEditorInfo, current: FlorisEditorInfo): Boolean {
+    if (captured.base === current.base) return true
+    return captured.packageName == current.packageName &&
+        captured.inputAttributes.raw == current.inputAttributes.raw &&
+        captured.base.fieldId == current.base.fieldId &&
+        captured.base.fieldName == current.base.fieldName
+}
+
 @Composable
-internal fun contactOffers(inline: Boolean = false): List<ContactOffer> {
+internal fun contactOffers(): List<ContactOffer> {
     val prefs by FlorisPreferenceStore
     val enabled by prefs.suggestion.contactSuggestions.collectAsState()
     val suggestions by prefs.suggestion.enabled.collectAsState()
@@ -86,11 +96,10 @@ internal fun contactOffers(inline: Boolean = false): List<ContactOffer> {
     if (content.selection.isSelectionMode || content.phantomSpacePending) return emptyList()
     val query = contactQuery(info.inputAttributes, privateField, content.textBeforeSelection, content.textAfterSelection)
         ?: return emptyList()
-    if (inline && query.field == ContactField.NAME) return emptyList()
 
     // Forget the rows on field change, opt-out, or leaving this suggestion strip.
-    return key(info.base, query.field) {
-        val entries by produceState<List<ContactEntry>>(emptyList()) { value = context.readEntries(query.field) }
+    return key(info.base) {
+        val entries by produceState<List<ContactEntry>>(emptyList()) { value = context.readEmailEntries() }
         key(query, entries.isNotEmpty()) {
             val matches by produceState<List<ContactEntry>>(emptyList()) {
                 value = withContext(Dispatchers.Default) {
@@ -99,18 +108,24 @@ internal fun contactOffers(inline: Boolean = false): List<ContactOffer> {
             }
             matches.map { row ->
                 ContactOffer(WordSuggestionCandidate(row.value, row.name.takeIf { it.isNotBlank() && it != row.value })) {
+                    val currentInfo = editor.activeInfo
                     val currentContent = editor.activeContent
-                    val liveBefore = editor.textBeforeCursorFromEditor(query.prefix.length)
-                    val prefixMatches = liveBefore?.equals(query.prefix) ?: (
-                        currentContent.textBeforeSelection.endsWith(query.prefix) &&
-                            currentContent.textAfterSelection == content.textAfterSelection
+                    val liveBefore = runCatching {
+                        editor.textBeforeCursorFromEditor(CONTACT_QUERY_MAX_PREFIX)
+                    }.getOrNull()
+                    val prefixMatches = contactPrefixStillMatches(
+                        prefix = query.prefix,
+                        liveBefore = liveBefore,
+                        currentBefore = currentContent.textBeforeSelection,
+                        currentAfter = currentContent.textAfterSelection,
+                        snapshotAfter = content.textAfterSelection,
                     )
-                    if (!keyboard.fieldTakesKeys && editor.activeInfo.base === info.base &&
-                        !keyboard.activeState.isIncognitoMode && !editor.activeInfo.imeOptions.flagNoPersonalizedLearning &&
+                    if (!keyboard.fieldTakesKeys && isSameContactField(info, currentInfo) &&
+                        !keyboard.activeState.isIncognitoMode && !currentInfo.imeOptions.flagNoPersonalizedLearning &&
                         prefs.suggestion.contactSuggestions.get() && prefs.suggestion.enabled.get() &&
                         context.canReadContacts() && !currentContent.selection.isSelectionMode && prefixMatches
                     ) {
-                        editor.replaceTextBeforeCursor(query.prefix.length, row.value)
+                        runCatching { editor.replaceTextBeforeCursor(query.prefix.length, row.value) }
                     }
                 }
             }

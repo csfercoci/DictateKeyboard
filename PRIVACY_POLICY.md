@@ -411,12 +411,13 @@ The App requests the microphone permission only for dictation and uses it only
 while you are actively recording.
 
 **Contact suggestions** are off by default. If you enable them under Typing and
-grant Android contacts permission, the keyboard reads names, email addresses or
-phone numbers to match the field you are typing in. Matching happens on the device.
-The lookup does not save the address book to disk or send it to a server. Selecting
-a suggestion inserts it into the receiving app like typed text. Password fields
-and incognito mode are excluded. You can turn suggestions off under Typing or
-revoke Contacts access in Android settings.
+grant Android contacts permission, the keyboard reads contact display names and
+email addresses. Only the email addresses are offered as suggestions; the display
+name is used solely to find the address that matches what you typed. Matching
+happens on the device. The lookup does not save the address book to disk or send
+it to a server. Selecting a suggestion inserts it into the receiving app like
+typed text. Password fields and incognito mode are excluded. You can turn
+suggestions off under Typing or revoke Contacts access in Android settings.
 
 You can teach the App a contact's name so it stops autocorrecting it, and that
 works without giving it your address book: you either pick a single contact in

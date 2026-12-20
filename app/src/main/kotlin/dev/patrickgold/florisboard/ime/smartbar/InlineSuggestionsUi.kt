@@ -151,8 +151,8 @@ fun InlineSuggestionsUi(
                 )
             }
         }
-        // Android credentials always come first. Address and phone completions remain reachable.
-        for (offer in contactOffers(inline = true)) {
+        // Android credentials always come first. E-mail completions from contacts remain reachable.
+        for (offer in contactOffers()) {
             CandidateItem(
                 candidate = offer.candidate,
                 displayMode = CandidatesDisplayMode.DYNAMIC_SCROLLABLE,
