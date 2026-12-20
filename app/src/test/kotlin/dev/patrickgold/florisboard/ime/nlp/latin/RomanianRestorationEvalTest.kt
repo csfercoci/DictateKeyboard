@@ -51,10 +51,10 @@ class RomanianRestorationEvalTest {
     private companion object {
         const val HELD_OUT = "tools/glide-dict/dist/corpora/ron_wikipedia_2021_1M-holdout.clean.runs"
 
-        // Floors, not targets. Measured 59.39 % / 0.452 % / 0.326 % when the table was counted on text
-        // with its diacritics (before that, on the unfiltered table: 56.73 % / 0.514 % / 0.371 %); a
-        // change that trades one for the other has to be argued in the commit, not slipped past a
-        // single-number assertion.
+        // Floors, not targets. Measured 81.27 % / 0.531 % / 0.383 % with the dictionary and the table both
+        // counted on text with its diacritics (59.39 % / 0.452 % / 0.326 % when only the table was, and
+        // 56.73 % / 0.514 % / 0.371 % on the unfiltered table); a change that trades one for the other has
+        // to be argued in the commit, not slipped past a single-number assertion.
         // The harm is an order of magnitude above Polish's for a reason the corpus shows: the top of the
         // list is `in` and `si` as they stand in Latin phrases and foreign names, which a Romanian typist
         // meant as `în` and `și`.
@@ -115,7 +115,7 @@ class RomanianRestorationEvalTest {
             assertEquals("să", after(verb, "sa"), "`sa` after `$verb`")
         }
         // The colloquial future and the verb behind it: `o sa vad` is `o să văd`, and on text that
-        // keeps its diacritics the sentence says so by better than forty to one.
+        // keeps its diacritics the table writes `o să` eight times as often as `o sa`, and `hai să` five.
         for (verb in listOf("vrea", "trebuia", "o", "hai")) {
             assertEquals("să", after(verb, "sa"), "`sa` after `$verb`")
         }

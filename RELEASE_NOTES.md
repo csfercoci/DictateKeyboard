@@ -1,5 +1,29 @@
 # Release Notes
 
+## v6.5.8 (versionCode 151)
+
+Branch: `copilot/implementare-android-15-voice-optimization`
+
+### Highlights
+- **Romanian dictionary counted on text with its diacritics (`ro.json`, `tools/glide-dict/generate.py`, `tools/glide-dict/count_eurlex.py`)**
+  - The bundled list is regenerated (82,699 words, no OpenSubtitles) from Leipzig news 2024 (whole) and Wikipedia 2021 (nine tenths) without the sentences typed without diacritics, plus the Romanian acts in force of EUR-Lex — the cleanest source measured (a word that takes a diacritic is typed bare in 0.1 % of the cases there, against 7.7 % in the news) — counted once per act and weighed a tenth, so it brings about 6,100 legal and technical words (`alineat`, `derogare`, `fitosanitar`) without moving everyday words.
+  - Bare spellings the news writes sixteen times less often than their accented twin are dropped (417): `viata`, `asa`, `multi`, `pana`, `daca` and `si` are no longer words of their own, so the keyboard puts the accents back.
+  - EUR-Lex is credited in the in-app data attributions (`data_attributions.txt`); `tools/glide-dict/ATTRIBUTION.md` lists the sources, the weight and the hashes.
+- **Romanian context tables and dominance (`ro_bigrams.txt`, `ro_trigrams.txt`, `AccentRestoration`)**
+  - The shipped bigram and trigram tables are counted on the same clean text (news 2024 + Wikipedia 2021): the text writes `o să` eight times as often as `o sa`, where the old table wrote it 3.9 times — under every safe threshold — and `o sa vad` stayed without diacritics.
+  - Dominance for a silent accent swap: 4 → 5; the frequency floor for a silent restore stays at 150.
+  - Held-out Wikipedia measurement (accents restored / words typed bare and rewritten / words typed correctly and rewritten): 56.7 % / 0.51 % / 0.37 % on the old list and table, 81.3 % / 0.53 % / 0.38 % now.
+- **Tests**
+  - `RomanianRestorationEvalTest` measures on the diacritic-clean holdout with the new list and asserts `o să`, `hai să`, `vrea să` and `văd` after `sa`.
+  - `AccentRestorationTest` covers the Romanian dominance of 5 and the `minFreq(lang)` floor; `CaseMixedListTest` probes the regenerated `ro_case_mixed.txt`.
+- **Version**
+  - `projectVersionCode` 150 → 151, `projectVersionName` 6.5.7 → 6.5.8.
+
+### Download
+- Download the signed debug APK artifact (`app-debug-apk`) from the **Android Build** workflow run on GitHub Actions.
+
+---
+
 ## v6.5.7 (versionCode 150)
 
 Branch: `copilot/implementare-android-15-voice-optimization`

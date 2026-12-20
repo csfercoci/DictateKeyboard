@@ -33,6 +33,15 @@ German, Esperanto, Spanish, French, Indonesian, Italian, Lithuanian, Dutch, Nyno
 Portuguese, Romanian, Russian, Slovenian) come from the same count over the Leipzig package
 each language's context tables use (cited in section 2 below). For Polish, the Leipzig word counts also
 decide which spellings without diacritics are words of their own.
+The Romanian list does not use OpenSubtitles. It is counted on text that carries its diacritics: the
+Leipzig news corpus ron_news_2024_1M and the Leipzig Wikipedia corpus ron_wikipedia_2021_1M (cited in
+section 2 below), leaving out the sentences typed without diacritics, plus the Romanian legal acts in
+force of EUR-Lex, each act counted once and weighed a tenth of the two corpora together.
+  - EUR-Lex, the European Union's legal texts: https://eur-lex.europa.eu
+  - © European Union, 1998-2026, http://eur-lex.europa.eu/
+  - Reuse is authorised provided the source is acknowledged (Commission Decision 2011/833/EU on the
+    reuse of Commission documents).
+Only aggregate counts are redistributed, as for every other list here.
 
 
 2. Word-pair and word-triple frequency data for context (autocorrect Tier 2, prediction)
@@ -48,6 +57,8 @@ Derived from the Leipzig Corpora Collection (Wortschatz), used under CC BY.
     Languages", LREC 2012.
   - License: Creative Commons Attribution (CC BY) — the downloadable corpus
     packages are CC BY (the online query service is CC BY-NC and is not used here).
+The Romanian tables are counted on the Leipzig news 2024 and Wikipedia 2021 corpora without the
+sentences typed without diacritics.
 
 
 3. On-device speech-to-text models (offline transcription)

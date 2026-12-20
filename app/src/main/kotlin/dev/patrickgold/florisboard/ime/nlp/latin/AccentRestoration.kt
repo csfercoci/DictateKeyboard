@@ -56,7 +56,7 @@ internal object AccentRestoration {
     const val MIN_COUNT = 50
 
     /**
-     * The same for Romanian, measured on 1.76 M words of held-out Romanian Wikipedia against the shipped
+     * The same for Romanian, measured on 1.59 M words of held-out Romanian Wikipedia against the shipped
      * `ro.json` and `ro_bigrams.txt` (`RomanianRestorationEvalTest`).
      *
      * It cannot be 64. The context table is counted on text that keeps its diacritics (`ro_bigrams.txt`,
@@ -67,15 +67,15 @@ internal object AccentRestoration {
      * `casa sa` 4.6 to one, `mașina sa` 2.8 to one, `ziua sa` always — and the sentence then agrees with
      * what was typed, whatever the dominance. The conjunctive sits apart from it: `trebuie` 26×,
      * `vreau` 25×, `putea` 30×, `pot` 21×, `trebuia` 20×, `vrea` 16×, `el` 12×, `o` 8×, `ca` 7×, `nu` 6×,
-     * `hai` 5×. 4 is under all of them and over every possessive.
+     * `hai` 5×. 5 is under all of them and over every possessive, and it halves the rewrites of the bare
+     * pronoun `aceasta` onto the adjective `această` — 56 on the held-out text instead of 126 — for a
+     * quarter of a point of the accents restored.
      *
-     * With the sentence, 59.4 % of the accents left off come back instead of 51.4 %; of the words typed
-     * bare 0.45 % are rewritten instead of 0.33 %, and of the words typed correctly 0.33 % instead of
-     * 0.24 %. That is a gain of 20 to 1. Every step up to 8 only gives accents back — `hai sa`, `nu sa`
-     * and finally `o sa vad` — for a harm that stays below what the unfiltered table had at 8 (0.51 %
-     * and 0.37 %).
+     * With the sentence, 81.3 % of the accents left off come back instead of 73.1 %; of the words typed
+     * bare 0.53 % are rewritten instead of 0.41 %, and of the words typed correctly 0.38 % instead of
+     * 0.30 %. That is a gain of 26 to 1.
      */
-    const val RO_DOMINANCE = 4
+    const val RO_DOMINANCE = 5
 
     /** The dominance the sentence needs in [lang]: its own where the language was measured at one. */
     fun dominance(lang: String): Int = if (lang == "ro") RO_DOMINANCE else DOMINANCE
@@ -107,19 +107,20 @@ internal object AccentRestoration {
      * it folds onto is the explanation. Measured on the same held-out text, the usual floor of 170 brought
      * back 41 % of the accents and no floor 78 %, at 0.06 % of correctly typed words rewritten against
      * 0.02 % — mostly English words in Polish text (`game` → gamę) and abbreviations. Romanian reads the
-     * same way: 170 would bring back 45.4 % of its accents for 0.40 % of the words typed bare, and 128
-     * brings back 56.7 % for 0.51 %. Each of those is
+     * same way, at its own floor ([RO_MIN_FREQ]): 170 would bring back 69.7 % of its accents for 0.46 %
+     * of the words typed bare, and 128 brings back 85.8 % for 0.59 %. Each of those is
      * taken back with one Backspace, and taken back twice the spelling is promoted into the personal
      * dictionary and left alone from then on (`isUsersOwnSpelling` in [LatinLanguageProvider]).
      */
     const val MIN_FREQ = 128
 
     /**
-     * The same for Romanian, whose dictionary is counted on text with its diacritics and lists 80 000
-     * spellings where the old one, off subtitles, listed 55 000: the lowest step of its scale is a rarer
-     * word. On the held-out Wikipedia the floor of 128 brings back 85.5 % of the accents for 0.59 % of
-     * the bare words and 0.43 % of the correct ones rewritten; 150 brings back 80.8 % for 0.53 % and
-     * 0.38 %, and 170 68.7 % for 0.47 % and 0.34 %.
+     * The same for Romanian, whose dictionary is counted on text with its diacritics (Leipzig news and
+     * Wikipedia, with EUR-Lex for its legal words) and lists 83 000 spellings where the old one, off
+     * subtitles, listed 55 000: the lowest step of its scale is a rarer word. On the held-out Wikipedia the
+     * floor of 128 brings back 85.8 % of the accents for 0.59 % of the bare words and 0.43 % of the
+     * correct ones rewritten; 150 brings back 81.3 % for 0.53 % and 0.38 %, and 170 69.7 % for 0.46 %
+     * and 0.34 %.
      */
     const val RO_MIN_FREQ = 150
 

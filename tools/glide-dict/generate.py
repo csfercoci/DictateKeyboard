@@ -103,22 +103,34 @@ def load_leipzig_counts(pkg: str, drop_bare: str = "", holdout: bool = False) ->
     return out
 
 
-def merge_counts(*sources: dict) -> dict:
-    """Combine word→count maps from different corpora with equal weight.
+def merge_counts(*sources: dict, weights=None) -> dict:
+    """Combine word→count maps from different corpora by relative frequency.
 
     Raw counts are not comparable across corpora of different sizes, so each source is converted to a
-    relative frequency first and the shares are added. The result is scaled back up because the caller
-    takes a logarithm of it.
+    relative frequency first and the shares are added — equally, or in the proportions of [weights].
+    The result is scaled back up because the caller takes a logarithm of it.
     """
-    sources = tuple(s for s in sources if s)
-    if len(sources) == 1:
-        return dict(sources[0])
+    pairs = [(s, w) for s, w in zip(sources, weights or [1.0] * len(sources)) if s]
+    if not pairs:
+        return {}
+    if len(pairs) == 1:
+        return dict(pairs[0][0])
+    total_weight = sum(w for _, w in pairs) or 1.0
     combined: dict[str, float] = {}
-    for src in sources:
+    for src, weight in pairs:
         total = sum(src.values()) or 1
         for word, count in src.items():
-            combined[word] = combined.get(word, 0.0) + count / total
+            combined[word] = combined.get(word, 0.0) + weight / total_weight * count / total
     return {w: max(1, round(share * 1e9)) for w, share in combined.items()}
+
+
+def load_count_table(path: str) -> dict:
+    """word → count from a JSON table counted outside Leipzig (count_eurlex.py: the EUR-Lex acts)."""
+    with open(path, encoding="utf-8") as f:
+        table = json.load(f)
+    out = {w: int(c) for w, c in table.items() if isinstance(c, int) and is_word(w)}
+    sys.stderr.write(f"  {os.path.basename(path)}: {len(out)} words\n")
+    return out
 
 
 def repair_mojibake(word: str, recode: tuple) -> str:
@@ -279,6 +291,21 @@ def corpus_spelling(word: str, forms: dict, share: float = None):
     return form
 
 
+def _once(rejected):
+    """Hunspell asked once per word and per run: the list is put to it for admission, for casing and for
+    the accent twins, and with the pure-Python reader one word costs a millisecond."""
+    seen: dict = {}
+
+    def lookup(cands: list) -> set:
+        todo = [c for c in dict.fromkeys(cands) if c not in seen]
+        if todo:
+            bad = rejected(todo)
+            seen.update((c, c in bad) for c in todo)
+        return {c for c in cands if seen[c]}
+
+    return lookup
+
+
 def hunspell_checker(dict_name: str, lo_dict: str = ""):
     """A function returning the set of its words the language's Hunspell dictionary rejects, or None when
     that dictionary cannot be fetched."""
@@ -305,7 +332,7 @@ def hunspell_checker(dict_name: str, lo_dict: str = ""):
             )
             return set(proc.stdout.split("\n")) - {""}
 
-        return rejected
+        return _once(rejected)
 
     # No hunspell binary on this machine: the same dictionary read by spylls (pip install spylls), a
     # pure-Python Hunspell. Slower, and answered one word at a time.
@@ -317,7 +344,26 @@ def hunspell_checker(dict_name: str, lo_dict: str = ""):
     with open(os.path.join(tmp, "d.dic"), "ab") as f:
         f.write(b"\n")
     dictionary = Dictionary.from_files(os.path.join(tmp, "d"))
-    return lambda cands: {c for c in cands if not dictionary.lookup(c)}
+    return _once(lambda cands: {c for c in cands if not dictionary.lookup(c)})
+
+
+def admit_counts(table: dict, rejected, top: int) -> dict:
+    """Keep of a --counts table the words the language's Hunspell dictionary knows, lowercase or
+    capitalised.
+
+    Text of another kind brings what it is made of. The EUR-Lex acts carry `ro`, `jo`, `xml`, `irb` and
+    Polish place names in tens of thousands of documents — high enough by document frequency to take the
+    places of real words under --top, which cuts before Hunspell sees the list: merged unfiltered, the
+    Romanian list lost 1,800 words for every tenth of weight. Only the [top] most widespread words of the
+    table are tried; a word below them cannot reach a list capped at [top].
+    """
+    words = sorted(table, key=lambda w: (-table[w], w))[:top]
+    caps = [w[:1].upper() + w[1:] for w in words]
+    bad_low = rejected(words)
+    bad_cap = rejected(caps)
+    kept = {w: table[w] for w, cap in zip(words, caps) if w not in bad_low or cap not in bad_cap}
+    sys.stderr.write(f"  counts table: {len(kept)} of {len(words)} most widespread words are words of the language\n")
+    return kept
 
 
 def fold_accents(word: str) -> str:
@@ -544,6 +590,12 @@ def main():
                     help="file of bare spellings the accent-twin rule must not drop - a name that is its "
                          "own word, written plain by writers who use their diacritics (ro.keep.txt: `Ciuca`)")
     ap.add_argument("--out", default=".")
+    ap.add_argument("--counts", default="",
+                    help="a JSON word→count table of text of another kind (count_eurlex.py: the EUR-Lex acts "
+                         "in force), merged into the Leipzig frequencies with --counts-weight")
+    ap.add_argument("--counts-weight", type=float, default=0.1,
+                    help="how many times all the Leipzig packages together the --counts table weighs "
+                         "(default 0.1: it brings its vocabulary without re-ranking the everyday words)")
     ap.add_argument("--corpus-case", default="",
                     help="Leipzig package whose mid-sentence spellings decide the casing where the Hunspell "
                          "dictionary cannot (it accepts a name in lowercase); see build_case_oracle")
@@ -569,12 +621,20 @@ def main():
     opus = {} if args.no_opus else load_opus_counts(args.opus or args.lang, args.top, recode)
     if args.clean and args.clean not in BARE_MARKERS:
         raise SystemExit(f"--clean {args.clean}: no bare-marker list for that language (ngramcount.BARE_MARKERS)")
+    if args.counts_weight <= 0:
+        raise SystemExit("--counts-weight must be positive")
     leipzig = merge_counts(*[
         load_leipzig_counts(p, args.clean, i > 0) for i, p in enumerate(args.leipzig)
     ]) if args.leipzig else {}
+    table = load_count_table(args.counts) if args.counts else {}
     if args.exclude:
         excluded = load_exclusions(args.exclude)
         leipzig = {w: c for w, c in leipzig.items() if w not in excluded}
+        table = {w: c for w, c in table.items() if w not in excluded}
+    if table and not args.no_hunspell:
+        rejected = hunspell_checker(args.dict or args.lang, args.lo_dict)
+        table = admit_counts(table, rejected, args.top) if rejected else table
+    leipzig = merge_counts(leipzig, table, weights=(1.0, args.counts_weight)) if table else leipzig
     words = rank(merge_counts(opus, leipzig), args.top, args.min_count)
     if not words:
         raise SystemExit("no frequency data (wrong --opus code / --leipzig package?)")

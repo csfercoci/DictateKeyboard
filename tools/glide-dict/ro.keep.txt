@@ -7,3 +7,8 @@
 # diacritics elsewhere in the sentence, and Hunspell knows neither. Listed, so that the dictionary keeps
 # `Ciuca` and the keyboard never rewrites one into the other.
 ciuca
+
+# The same name with its diacritic, as the news writes it 2,385 times in 2,390 mid-sentence (`Ciucă`):
+# Hunspell does not know it in either case, so without this line the list drops it, and `Ciuca` would be
+# the only spelling left. Listed, the spelling of the news is taken without asking Hunspell again.
+ciucă

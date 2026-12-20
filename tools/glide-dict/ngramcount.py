@@ -156,7 +156,7 @@ def runs_path(pkg: str, cache: str, slice_: str, drop_bare: str = "") -> str:
     sys.stderr.write(f"  tokenising {pkg} [{slice_}]\n")
     tmp = out + ".tmp"
     n = dropped = 0
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:  # the same bytes on every platform
         for sid, text in sentences(pkg, cache):
             held = sid % HOLDOUT_EVERY == 0
             if (slice_ == "train" and held) or (slice_ == "holdout" and not held):
@@ -246,7 +246,7 @@ def write_table(counts: dict, top: int, path: str, min_count: int = 3) -> tuple:
     ranked = heapq.nlargest(top, counts.items(), key=lambda kv: kv[1])
     ranked.sort(key=lambda kv: kv[0])
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:  # what git stores: the size and hash logged below
         for key, c in ranked:
             f.write(f"{key}\t{c}\n")
     data = open(path, "rb").read()

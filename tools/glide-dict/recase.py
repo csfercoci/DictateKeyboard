@@ -245,7 +245,7 @@ def main() -> None:
             for w in both:
                 print(f"mixed\t{w}")
         else:
-            with open(mixed_path, "w", encoding="utf-8") as f:
+            with open(mixed_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("\n".join(both) + "\n")
         return
     if strict:
@@ -276,7 +276,7 @@ def main() -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(out, **fmt[0]) + fmt[1])
     if mixed_path:
-        with open(mixed_path, "w", encoding="utf-8") as f:
+        with open(mixed_path, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(both) + "\n")
 
 

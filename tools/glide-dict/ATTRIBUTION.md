@@ -16,6 +16,11 @@ themselves (they are consulted only at build time to decide casing and to filter
   **sole** source for `ka`, whose OPUS list is not Georgian
   (its most frequent entries are single letters and obsolete characters). (The same collection is also
   the sole source of the context tables below.)
+- **EUR-Lex** (<https://eur-lex.europa.eu>), the legal acts of the European Union in force, in Romanian: the
+  per-language HTML dump `LEG_RO_HTML_20261220_01_00.zip` of the [reuse page](https://eur-lex.europa.eu/content/help/data-reuse/reuse-contents-eurlex-details.html).
+  © European Union; reuse is authorised provided the source is acknowledged (Commission Decision 2011/833/EU
+  on the reuse of Commission documents). For `ro` only: counted once per act by `count_eurlex.py` and merged
+  with a tenth of the weight of the Leipzig packages (`--counts`, `--counts-weight`).
 
 ## Context tables (bigrams and trigrams)
 The same Leipzig packages, under the same CC BY terms and the same citation, but a different file inside
@@ -87,17 +92,42 @@ the mid-sentence casing of the Leipzig English web corpus `eng-com_web-public_20
 the dictionaries also know as words, leaving its words and frequencies as they were. The same count wrote
 `en_case_mixed.txt` beside it.
 
-Romanian is based on the project's [glide-dicts-v1 release](https://github.com/DevEmperor/DictateKeyboard/releases/download/glide-dicts-v1/ro.json)
-(SHA-256 `d37c91834d5944fb6b98a6c2ad5617fe43d3144d165a2ba8d30f34420d9ecef1`).
-The bundled copy normalizes legacy cedillas to comma-below letters and adds common missing words.
+Romanian was first based on the project's [glide-dicts-v1 release](https://github.com/DevEmperor/DictateKeyboard/releases/download/glide-dicts-v1/ro.json)
+(SHA-256 `d37c91834d5944fb6b98a6c2ad5617fe43d3144d165a2ba8d30f34420d9ecef1`), counted on subtitles, a share of
+them typed without diacritics. The bundled `ro.json` (82 699 words) is counted by `generate.py` on text that
+carries its diacritics (2026-12): the Leipzig `ron_news_2024_1M` package whole and the training nine tenths of
+`ron_wikipedia_2021_1M`, leaving out the sentences typed bare (`ngramcount.bare_sentence`: 27 871 news
+sentences and 4 077 Wikipedia ones), plus EUR-Lex. EUR-Lex is the cleanest Romanian text at hand — a word that
+takes a diacritic is typed bare in 0.1 % of the cases there, against 7.7 % in the news — but it is regulation,
+so `count_eurlex.py` counts every act once (a document frequency, acts grouped by their CELEX number) and
+`generate.py` merges that table with a tenth of the weight of the two Leipzig packages together
+(`--counts-weight 0.1`): it brings in about 6 100 legal and technical words (`alineat`, `derogare`,
+`fitosanitar`, `salvgardare`) in the place of the 2 900 least frequent words of the Leipzig list, and leaves
+the ranking of everyday words where it was (`eval_word_rank.py`). The LibreOffice `ro_RO` Hunspell dictionary
+decides what is a word of the language and how a name is spelled, the mid-sentence casing of the news corpus
+what is written with a capital. `ro.exclude.txt` lists words that must never be listed (`fa`, `maxima`, `vaca`,
+`fina`, `ș-a`) and `ro.keep.txt` the ones kept whatever the oracle says (`ciuca`, `ciucă`: the news writes
+`Ciuca` and `Ciucă`). A spelling without diacritics whose accented twin the news text writes sixteen times as
+often is dropped (417 words), which is what lets the keyboard put the accent back.
 
-The Romanian context tables also ship in the APK. They are unchanged aggregates from the Leipzig
-`ron_news_2024_1M` and `ron_wikipedia_2021_1M` corpora (the latter nine sentences in ten) under the CC BY
-terms in the context tables section above, without the sentences typed without diacritics
-(`ngramcount.bare_sentence`, 2026-12): about 3 % of the news text, which wrote `o sa` a quarter as often as
-`o să` and left the keyboard unable to settle the phrase.
+    python generate.py ro --no-opus --leipzig ron_news_2024_1M --leipzig ron_wikipedia_2021_1M --lo-dict ro/ro_RO \
+        --corpus-case ron_news_2024_1M --clean ro --accent-twins ron_news_2024_1M --exclude ro.exclude.txt \
+        --keep ro.keep.txt --counts dist/corpora/eurlex_ro.json --counts-weight 0.1 --top 110000 --min-count 10 \
+        --out dist/clean/dict
 
-- [ro_bigrams_150k.txt](https://github.com/DevEmperor/DictateKeyboard/releases/download/bigram-dicts-v1/ro_bigrams_150k.txt)
-  as `ro_bigrams.txt` (SHA-256 `1b9a27f83e19c3f15284c4c6d9ec1d492ae8b993947c21b240379d36bf2ab06b`).
-- [ro_trigrams_100k.txt](https://github.com/DevEmperor/DictateKeyboard/releases/download/trigram-dicts-v1/ro_trigrams_100k.txt)
-  as `ro_trigrams.txt` (SHA-256 `76cfaed02f0c82b56f0160733d021845e31280a9b47b82a18f30ab1f137421a0`).
+The file it writes, `ro.json` (1 323 698 bytes), has SHA-256
+`b468c2ea078a902a6c29aa4b689e8e3acab98cc663f294bc5bd16d048b8fd6bd`.
+
+The Romanian context tables also ship in the APK, counted by `generate_ngrams.py` on the same two corpora
+(the latter nine sentences in ten) under the CC BY terms in the context tables section above, without the
+sentences typed without diacritics: 27 871 news sentences and 4 077 Wikipedia ones, which wrote `o sa` a
+quarter as often as `o să` and left the keyboard unable to settle the phrase. Both files are written by the
+script and are not downloaded from a release.
+
+    python generate_ngrams.py ro --pkg ron_news_2024_1M --pkg ron_wikipedia_2021_1M --out dist/clean
+
+- `ro_bigrams.txt`: the 150 000 most frequent pairs (SHA-256 `89f17cdac5fcfc1d94b7a0a0a322513f88672373e020928699ea914ff922c2ac`).
+- `ro_trigrams.txt`: the 100 000 most frequent triples (SHA-256 `c343ced24210b53565d7c853913bb1c94071d79983251f6b119628db0dfe8ac6`).
+
+`ro_case_mixed.txt` (647 words, SHA-256 `3c211b47d2ad89f478126e887528db6c21982a7b11b8c89fc9bf0372e52ab646`) is
+written by `recase.py --mixed-only` from the list above and the mid-sentence casing of the news corpus.

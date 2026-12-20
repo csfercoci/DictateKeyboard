@@ -59,6 +59,7 @@ banca
 bd
 bebe
 belarus
+belarusului
 berbec
 berbecii
 biblie
@@ -88,7 +89,6 @@ bătrânei
 c
 cabana
 caiete
-calin
 call
 camera
 camerei
@@ -138,7 +138,6 @@ congresului
 consiliu
 consiliul
 consiliului
-constanta
 constituția
 constituție
 constituției
@@ -187,9 +186,9 @@ doina
 dominicană
 domnului
 don
-doru
 dragon
 dragonului
+dragu
 dreptei
 duda
 duh
@@ -223,6 +222,7 @@ finanțe
 finanțelor
 firea
 florentin
+florentina
 florii
 flămânzi
 foișor
@@ -262,7 +262,6 @@ găleată
 gărzii
 han
 holding
-holocaustului
 home
 hora
 ierarh
@@ -421,7 +420,6 @@ oprea
 orchestra
 orchestrei
 ordonanței
-orient
 ortodoxe
 ortodoxă
 ortopedie
@@ -488,7 +486,6 @@ promenada
 psihiatrie
 pușcaș
 pământului
-rabla
 racii
 rada
 rama
@@ -512,7 +509,6 @@ revoluție
 revoluției
 reziliență
 roba
-robu
 roca
 roman
 române
@@ -616,7 +612,6 @@ uniune
 universitatea
 universității
 urgențe
-ursu
 v
 valea
 vama

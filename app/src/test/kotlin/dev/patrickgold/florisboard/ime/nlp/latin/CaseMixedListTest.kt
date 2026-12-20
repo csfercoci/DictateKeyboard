@@ -46,7 +46,9 @@ class CaseMixedListTest {
             "pt" to "joão maria pedro miguel lisboa brasil porto",
             "es" to "maría juan lucía navidad valencia",
             "da" to "danmark søren jens mads europa",
-            "ro" to "românia maria elena crăciun ion",
+            // Romania's country, calendar names and common first names are capitalised by `ro.json`
+            // itself; the probes are the names its list writes small and the news capitalises.
+            "ro" to "alice alin alina marin marina aurora dana florentina",
             "id" to "indonesia bandung agus budi dewi",
             "lt" to "jonas rūta tomas kalėdos",
             "nn" to "oslo ola europa",
