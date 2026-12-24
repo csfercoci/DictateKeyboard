@@ -16,6 +16,8 @@
 
 package dev.patrickgold.florisboard.ime.nlp.latin
 
+import dev.patrickgold.florisboard.ime.editor.EditorContent
+import dev.patrickgold.florisboard.ime.editor.EditorRange
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -132,6 +134,29 @@ class RomanianAccentsTest {
         assertFalse(canReplace("Sami", "să-mi"))
         assertFalse(canReplace("SAMI", "să-mi"))
         assertFalse(RomanianOrthographyCorrections.allowsAutoCommit("miai", "mi-ai", emptyList()) { true })
+    }
+
+    @Test
+    fun `Romanian word boundary rules read the actual composing text and preserve word tails`() {
+        fun fix(word: String, before: String = "", after: String = ""): String? {
+            val end = before.length + word.length
+            val composing = EditorRange(before.length, end)
+            return RomanianOrthographyCorrections.correctionAtWordBoundary(
+                EditorContent(before + word + after, 0, EditorRange(end, end), composing, composing),
+            )
+        }
+
+        assertEquals("așa", fix("asa", "tot "))
+        assertEquals("Așa", fix("Asa"))
+        assertEquals("să-mi", fix("sami", "vreau "))
+        assertEquals("să-mi", fix("sămi"))
+        assertEquals("ce am", fix("ceam", "Tocmai ", " tastat"))
+        assertNull(fix("ceam", "uite "))
+        assertNull(fix("Sami", "Salut, "))
+        assertNull(fix("Asa", "Salut, "))
+        assertNull(fix("ASA"))
+        assertNull(fix("asa", "tot ", "na"))
+        assertNull(fix("asa", "https://exemplu.ro/"))
     }
 
     @Test

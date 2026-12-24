@@ -136,9 +136,10 @@ class NlpManager(context: Context) {
 
     private val clipboardSuggestionProvider = ClipboardSuggestionProvider(context)
     private val emojiSuggestionProvider = EmojiSuggestionProvider(context)
+    private val latinLanguageProvider = LatinLanguageProvider(context)
     private val providers = guardedByLock {
         mapOf(
-            LatinLanguageProvider.ProviderId to ProviderInstanceWrapper(LatinLanguageProvider(context)),
+            LatinLanguageProvider.ProviderId to ProviderInstanceWrapper(latinLanguageProvider),
             HanShapeBasedLanguageProvider.ProviderId to ProviderInstanceWrapper(HanShapeBasedLanguageProvider(context)),
         )
     }
@@ -475,18 +476,24 @@ class NlpManager(context: Context) {
     }
 
     /**
-     * The candidate Space may swap in for [composingWord], if the strip holds one *for that word*.
+     * The candidate Space may swap in for the composing word in [content].
      *
      * The strip is computed off the typing path and can lag behind it — most of all for the first words
      * after a word list loads. Asked without checking, Space took whatever eligible candidate was still
      * standing there from the word before and wrote it over the new one: `Ek Ek` when Afrikaans was added
      * (only that trigger was removed then), and on Polish, where a restored `Cześć` sits eligible in the
      * strip, `Cześć Cześć` for "czesc wiem" (issue #451). A word whose suggestions have not arrived yet
-     * now stands as typed.
+     * stands as typed unless an exact rule can be resolved directly for the current text.
      */
-    fun getAutoCommitCandidate(composingWord: CharSequence): SuggestionCandidate? {
+    fun getAutoCommitCandidate(content: EditorContent): SuggestionCandidate? {
+        val subtype = subtypeManager.activeSubtype
+        if (!isFieldMode && keyboardManager.activeState.isComposingEnabled &&
+            subtype.nlpProviders.suggestion == LatinLanguageProvider.ProviderId
+        ) {
+            latinLanguageProvider.correctionAtWordBoundary(subtype, content)?.let { return it }
+        }
         val forWord = suggestionsWord
-        if (forWord != null && forWord != composingWord.toString()) return null
+        if (forWord != null && forWord != content.composingText) return null
         return activeCandidates.firstOrNull { it.isEligibleForAutoCommit }
     }
 

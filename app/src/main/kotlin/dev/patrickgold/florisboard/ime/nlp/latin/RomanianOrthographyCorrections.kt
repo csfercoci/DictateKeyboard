@@ -16,6 +16,9 @@
 
 package dev.patrickgold.florisboard.ime.nlp.latin
 
+import dev.patrickgold.florisboard.ime.editor.EditorContent
+import dev.patrickgold.florisboard.ime.editor.wordTailLength
+
 /** Common clitic forms people type without a hyphen, and exact Romanian accent fixes. */
 internal object RomanianOrthographyCorrections {
     private val exceptions = listOf(
@@ -74,6 +77,37 @@ internal object RomanianOrthographyCorrections {
         }
         return attested.singleOrNull(::preservesAccents)
     }
+
+    /** Exact replacements that can be resolved on the space key without loading a dictionary. */
+    fun correctionAtWordBoundary(content: EditorContent): String? {
+        val word = content.composingText
+        if (word !in boundarySpellings) return null
+        if (!content.localSelection.isCursorMode || content.localComposing.end != content.localSelection.end ||
+            content.phantomSpacePending || wordTailLength(content.textAfterSelection) != 0
+        ) return null
+        val before = content.textBeforeSelection.removeSuffix(word)
+        val precedingChar = before.lastOrNull()
+        if (precedingChar != null &&
+            (DictFold.isWordChar(precedingChar) || precedingChar.isDigit() || precedingChar in "-@_/")
+        ) return null
+
+        return when (word) {
+            "asa" -> "așa"
+            "Asa" -> {
+                val previous = before.trimEnd().lastOrNull()
+                "Așa".takeIf { previous in sentenceEndings || previous == null && content.offset == 0 }
+            }
+            "sami", "sămi" -> "să-mi"
+            "ceam" -> {
+                val previous = WordRun.trailingContextWord(before.trimEnd(), keepInternalHyphens = true)
+                "ce am".takeIf { previous.equals("tocmai", ignoreCase = true) }
+            }
+            else -> null
+        }
+    }
+
+    private val boundarySpellings = setOf("asa", "Asa", "sami", "sămi", "ceam")
+    private val sentenceEndings = setOf('.', '!', '?', '…')
 
     /** Preserve local spellings and respect other keyboard languages for ordinary corrections. */
     inline fun allowsAutoCommit(

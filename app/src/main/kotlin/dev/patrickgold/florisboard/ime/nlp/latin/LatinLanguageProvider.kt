@@ -42,6 +42,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -1237,10 +1239,14 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         val shortcuts: Map<String, List<String>>,
     )
 
-    private val userVocabularyByLocale = guardedByLock { mutableMapOf<String, UserVocabulary>() }
+    private val userVocabularyByLocale = ConcurrentHashMap<String, UserVocabulary>()
+    private val userVocabularyLoadLock = Mutex()
+
+    private fun userVocabularyKey(lang: String, subtype: Subtype): String =
+        "$lang|${subtype.primaryLocale.localeTag()}"
 
     override suspend fun onPersonalVocabularyChanged() {
-        userVocabularyByLocale.withLock { it.clear() }
+        userVocabularyLoadLock.withLock { userVocabularyByLocale.clear() }
     }
 
     private suspend fun userVocabularyFor(subtype: Subtype): UserVocabulary? {
@@ -1250,9 +1256,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // Read before the query, so a write that lands while the copy is being built makes the next
         // keystroke build it again rather than keep a copy that already missed it.
         val version = dm.userVocabularyVersion
-        val key = "$lang|${subtype.primaryLocale.localeTag()}"
-        return userVocabularyByLocale.withLock { cache ->
-            cache[key]?.takeIf { it.version == version } ?: run {
+        val key = userVocabularyKey(lang, subtype)
+        return userVocabularyLoadLock.withLock {
+            userVocabularyByLocale[key]?.takeIf { it.version == version } ?: run {
                 val entries = runCatching { dm.queryAllUserWords(subtype.primaryLocale) }.getOrDefault(emptyList())
                 val byFold = HashMap<String, String>()
                 val words = ArrayList<Pair<String, String>>(entries.size)
@@ -1271,7 +1277,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                     }
                 }
                 UserVocabulary(version, byFold, words, lowercase, shortcuts)
-            }.also { cache[key] = it }
+            }.also { userVocabularyByLocale[key] = it }
         }
     }
 
@@ -1323,6 +1329,25 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
     private suspend fun isInUserDictionary(word: String, subtype: Subtype): Boolean =
         userVocabularyFor(subtype)?.lowercase?.contains(word.trim().lowercase()) == true
 
+    /** Space can take a verified replacement even when the suggestion coroutine has not returned. */
+    internal fun correctionAtWordBoundary(subtype: Subtype, content: EditorContent): WordSuggestionCandidate? {
+        if (normalizeLang(subtype.primaryLocale.language) != "ro" || !prefs.suggestion.autoCorrect.get()) return null
+        val fixed = RomanianOrthographyCorrections.correctionAtWordBoundary(content) ?: return null
+        // Honor personal words and shortcuts using only an already loaded dictionary snapshot.
+        val vocabulary = userVocabularyByLocale[userVocabularyKey("ro", subtype)] ?: return null
+        val version = runCatching { DictionaryManager.default().userVocabularyVersion }.getOrNull() ?: return null
+        if (vocabulary.version != version || vocabulary.protects(content.composingText)) return null
+        return WordSuggestionCandidate(
+            text = fixed, confidence = RomanianAccents.FREQ / 255.0,
+            isEligibleForAutoCommit = true, sourceProvider = this,
+        )
+    }
+
+    private fun UserVocabulary.protects(word: String): Boolean {
+        val lower = word.lowercase()
+        return lower in lowercase || lower in shortcuts
+    }
+
     override val providerId = ProviderId
 
     override suspend fun create() {
@@ -1337,6 +1362,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // warm the cache for this subtype's dictionary language (used by glide typing / word lookups).
         resolvedDictLang.clear()
         maybeDownloadDict(subtype)
+        if (dictLangFor(subtype) == "ro") userVocabularyFor(subtype)
         wordDataFor(subtype)
         // Folding and sorting the Romanian tables is a one-time cost. Start before the first
         // space, outside the provider lock held by NlpManager while it calls preload().
@@ -1515,9 +1541,10 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
 
         // Exact fixes can insert both a hyphen and accents, even if the finished form lacks corpus
         // counts. Keep the original tappable and leave room for prefix completions such as fami → familie.
+        val boundaryFix = if (index.lang == "ro") RomanianOrthographyCorrections.correctionAtWordBoundary(content) else null
         val romanianFix = if (index.lang == "ro") {
-            RomanianOrthographyCorrections.correction(word, index::formsOf)
-                ?.takeUnless { isUsersOwnSpelling(word, subtype) }
+            (boundaryFix ?: RomanianOrthographyCorrections.correction(word, index::formsOf))
+                ?.takeUnless { userVocabularyFor(subtype)?.protects(word) == true }
         } else {
             null
         }
@@ -1527,9 +1554,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             out[lower] = WordSuggestionCandidate(
                 text = word, confidence = 1.0, isEligibleForAutoCommit = false, sourceProvider = this,
             )
-            val mayReplace = autoCorrectOn && RomanianOrthographyCorrections.allowsAutoCommit(
+            val mayReplace = autoCorrectOn && (boundaryFix != null || RomanianOrthographyCorrections.allowsAutoCommit(
                 word, romanianFix, index.formsOf(index.fold(word)),
-            ) { isWordInAnotherLanguage(word, subtype) }
+            ) { isWordInAnotherLanguage(word, subtype) })
             out[fixed.lowercase()] = WordSuggestionCandidate(
                 text = fixed,
                 confidence = (index.freq[index.fold(romanianFix)] ?: RomanianAccents.FREQ) / 255.0,
