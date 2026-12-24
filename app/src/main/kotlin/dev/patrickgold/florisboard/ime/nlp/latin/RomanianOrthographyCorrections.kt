@@ -75,8 +75,20 @@ internal object RomanianOrthographyCorrections {
         return attested.singleOrNull(::preservesAccents)
     }
 
-    /** Preserve dictionary words, proper names and the common loanword intro on Space. */
-    fun allowsAutoCommit(word: String, fixed: String, dictionaryForms: List<String>): Boolean =
-        '-' in fixed && !word.equals("intro", ignoreCase = true) && word.drop(1).none { it.isUpperCase() } &&
-            dictionaryForms.none { it.first().isLowerCase() || it == word }
+    /** Preserve local spellings and respect other keyboard languages for ordinary corrections. */
+    inline fun allowsAutoCommit(
+        word: String,
+        fixed: String,
+        dictionaryForms: List<String>,
+        knownInAnotherLanguage: () -> Boolean,
+    ): Boolean {
+        if ('-' !in fixed || word.equals("intro", ignoreCase = true) || word.drop(1).any { it.isUpperCase() }) {
+            return false
+        }
+        if (dictionaryForms.any { it.first().isLowerCase() || it == word }) return false
+        // The bundled English dictionary stores the demonym Sami in lowercase. In Romanian,
+        // lowercase sami is a frequent omission of the accent and hyphen. Sami still matches
+        // the capitalized name above.
+        return (word == "sami" && fixed == "să-mi") || !knownInAnotherLanguage()
+    }
 }

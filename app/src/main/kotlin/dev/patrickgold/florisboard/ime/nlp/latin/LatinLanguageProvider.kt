@@ -1527,12 +1527,13 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             out[lower] = WordSuggestionCandidate(
                 text = word, confidence = 1.0, isEligibleForAutoCommit = false, sourceProvider = this,
             )
+            val mayReplace = autoCorrectOn && RomanianOrthographyCorrections.allowsAutoCommit(
+                word, romanianFix, index.formsOf(index.fold(word)),
+            ) { isWordInAnotherLanguage(word, subtype) }
             out[fixed.lowercase()] = WordSuggestionCandidate(
                 text = fixed,
                 confidence = (index.freq[index.fold(romanianFix)] ?: RomanianAccents.FREQ) / 255.0,
-                isEligibleForAutoCommit = autoCorrectOn &&
-                    RomanianOrthographyCorrections.allowsAutoCommit(word, romanianFix, index.formsOf(index.fold(word))) &&
-                    !isWordInAnotherLanguage(word, subtype),
+                isEligibleForAutoCommit = mayReplace,
                 sourceProvider = this,
             )
         }

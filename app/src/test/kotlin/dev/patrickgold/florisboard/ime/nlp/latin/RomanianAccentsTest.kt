@@ -97,7 +97,7 @@ class RomanianAccentsTest {
         assertEquals("într-un", correct("intrun"))
         assertEquals("printr-o", correct("printro"))
         assertEquals("într-o", correct("intro"))
-        assertFalse(RomanianOrthographyCorrections.allowsAutoCommit("intro", "într-o", emptyList()))
+        assertFalse(RomanianOrthographyCorrections.allowsAutoCommit("intro", "într-o", emptyList()) { false })
         assertNull(correct("sai"))
         assertNull(correct("dati"))
         assertNull(correct("sau"))
@@ -107,7 +107,9 @@ class RomanianAccentsTest {
 
     @Test
     fun `automatic hyphen fixes respect the original spelling in the dictionary`() {
-        val canReplace = RomanianOrthographyCorrections::allowsAutoCommit
+        fun canReplace(word: String, fixed: String, forms: List<String>) =
+            RomanianOrthographyCorrections.allowsAutoCommit(word, fixed, forms) { false }
+
         val names = listOf("Sami")
         assertTrue(canReplace("sati", "să-ți", emptyList()))
         assertTrue(canReplace("sami", "să-mi", names))
@@ -115,6 +117,21 @@ class RomanianAccentsTest {
         assertFalse(canReplace("SAMI", "să-mi", names))
         assertFalse(canReplace("sami", "să-mi", listOf("sami")))
         assertFalse(canReplace("ala", "ăla", emptyList()))
+    }
+
+    @Test
+    fun `lowercase sami is corrected in Romanian even with the English dictionary enabled`() {
+        val english = EvalKeyboard.readDict("en.json")
+        assertTrue("sami" in english)
+        assertTrue("Sami" in formsByKey["sami"].orEmpty())
+        fun canReplace(word: String, fixed: String) = RomanianOrthographyCorrections.allowsAutoCommit(
+            word, fixed, formsByKey[DictFold.foldKey("ro", word)].orEmpty(),
+        ) { word.lowercase() in english }
+
+        assertTrue(canReplace("sami", "să-mi"))
+        assertFalse(canReplace("Sami", "să-mi"))
+        assertFalse(canReplace("SAMI", "să-mi"))
+        assertFalse(RomanianOrthographyCorrections.allowsAutoCommit("miai", "mi-ai", emptyList()) { true })
     }
 
     @Test
