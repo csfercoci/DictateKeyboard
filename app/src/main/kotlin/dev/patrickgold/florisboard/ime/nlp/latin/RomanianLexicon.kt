@@ -35,12 +35,12 @@ internal object RomanianLexicon {
     private const val DICT_DIR = "ime/dict"
 
     /** `fold key -> spelling to restore`, from `ro_accents.txt`. */
-    val accents: Map<String, String> by lazy { parsePairs(file("ro_accents.txt")) }
+    val accents: Map<String, String> by lazy { parsePairs(file("ro_accents.txt")).toMap() }
 
     /** Noun folded key -> gender, from the `[nouns]` section of `ro_gender.txt`. */
     val genders: Map<String, RomanianWordGender.Gender> by lazy {
-        parseSections(file("ro_gender.txt"))["nouns"].orEmpty().mapValues { (_, g) ->
-            RomanianWordGender.Gender.valueOf(g)
+        parseSections(file("ro_gender.txt"))["nouns"].orEmpty().associate { (noun, gender) ->
+            DictFold.foldKey("ro", noun) to RomanianWordGender.Gender.valueOf(gender)
         }
     }
 
