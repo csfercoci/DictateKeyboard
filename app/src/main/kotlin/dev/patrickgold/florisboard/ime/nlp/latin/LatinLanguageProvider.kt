@@ -1805,10 +1805,11 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // A curated Romanian spelling counts as known even where the dictionary does not carry it (see
         // [RomanianAccents]): typed `deși` is no typo to fix.
         val isKnown = isKnownWord(word, subtype) || RomanianAccents.isCuratedSpelling(word)
+        val explicitRomanianFix = if (index.lang == "ro") RomanianOrthographyCorrections.correction(word) else null
         // Whether this word is a candidate for a spelling fix at all. One value rather than the same
         // conditions written twice, because the block that corrects and the slots reserved *for* correcting
         // have to agree — the digit rule (issue #309) was easy to add to one of them and forget in the other.
-        val mayCorrect = !isKnown && word.length >= 3 && isDictionaryJudgeable(word)
+        val mayCorrect = (!isKnown || explicitRomanianFix != null) && word.length >= 3 && isDictionaryJudgeable(word)
         // Reserve a few slots for edit-distance corrections so a typo's fix isn't crowded out by prefix
         // completions of that typo (issue #212). Only when we'd actually correct.
         val completionCap = if (mayCorrect) {
@@ -2133,7 +2134,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             )
             val distance1Empty = stringReading.distance1Empty
             val corrections = CorrectionReaders.merge(
-                touch = touchCorrections?.words.orEmpty(),
+                // Exact Romanian clitic and accent fixes lead the tap/string readers when their complete
+                // typed form matches. They remain tap suggestions, since the spelling alone has no tap evidence.
+                touch = listOfNotNull(explicitRomanianFix) + touchCorrections?.words.orEmpty(),
                 text = stringReading.words.map { index.canonical[it] ?: it },
                 maxCount = CORRECTION_MAX,
             )
@@ -2200,7 +2203,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             val lead = corrections.firstOrNull()
             offers.forEach { correction ->
                 val text = cased(correction)
-                val freq = index.freq[index.fold(correction)] ?: 0
+                val freq = index.freq[index.fold(correction)] ?: RomanianOrthographyCorrections.frequencyOf(correction)
                 out.putIfAbsent(
                     text.lowercase(),
                     WordSuggestionCandidate(

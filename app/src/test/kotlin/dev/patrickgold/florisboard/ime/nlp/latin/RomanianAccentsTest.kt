@@ -50,6 +50,18 @@ class RomanianAccentsTest {
         assertTrue(RomanianPhrases.suggestions(listOf("necunoscut")).isEmpty())
     }
 
+
+    @Test
+    fun `exact Romanian clitic and demonstrative spellings are curated`() {
+        assertEquals("fă-mi", RomanianOrthographyCorrections.correction("fami"))
+        assertEquals("fă-ți", RomanianOrthographyCorrections.correction("fati"))
+        assertEquals("ăla", RomanianOrthographyCorrections.correction("ala"))
+        assertEquals(RomanianAccents.FREQ, RomanianOrthographyCorrections.frequencyOf("fă-mi"))
+        assertEquals("fă-mi", RomanianOrthographyCorrections.correction("FAMI"))
+        assertNull(RomanianOrthographyCorrections.correction("familie"))
+        assertNull(RomanianOrthographyCorrections.correction("fata"))
+    }
+
     @Test
     fun `a bare spelling that is itself a Romanian word is left to the sentence`() {
         assertNull(RomanianAccents.spellingOf("sa"))
