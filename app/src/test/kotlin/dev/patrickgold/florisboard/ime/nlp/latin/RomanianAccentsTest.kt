@@ -136,27 +136,45 @@ class RomanianAccentsTest {
         assertFalse(RomanianOrthographyCorrections.allowsAutoCommit("miai", "mi-ai", emptyList()) { true })
     }
 
+    private fun boundaryFix(word: String, before: String = "", after: String = ""): String? {
+        val end = before.length + word.length
+        val composing = EditorRange(before.length, end)
+        return RomanianOrthographyCorrections.correctionAtWordBoundary(
+            EditorContent(before + word + after, 0, EditorRange(end, end), composing, composing),
+        )
+    }
+
+
     @Test
     fun `Romanian word boundary rules read the actual composing text and preserve word tails`() {
-        fun fix(word: String, before: String = "", after: String = ""): String? {
-            val end = before.length + word.length
-            val composing = EditorRange(before.length, end)
-            return RomanianOrthographyCorrections.correctionAtWordBoundary(
-                EditorContent(before + word + after, 0, EditorRange(end, end), composing, composing),
-            )
-        }
+        assertEquals("așa", boundaryFix("asa", "tot "))
+        assertEquals("Așa", boundaryFix("Asa"))
+        assertEquals("să-mi", boundaryFix("sami", "vreau "))
+        assertEquals("să-mi", boundaryFix("sămi"))
+        assertEquals("ce am", boundaryFix("ceam", "Tocmai ", " tastat"))
+        assertNull(boundaryFix("ceam", "uite "))
+        assertNull(boundaryFix("Sami", "Salut, "))
+        assertNull(boundaryFix("Asa", "Salut, "))
+        assertNull(boundaryFix("ASA"))
+        assertNull(boundaryFix("asa", "tot ", "na"))
+        assertNull(boundaryFix("asa", "https://exemplu.ro/"))
+    }
 
-        assertEquals("așa", fix("asa", "tot "))
-        assertEquals("Așa", fix("Asa"))
-        assertEquals("să-mi", fix("sami", "vreau "))
-        assertEquals("să-mi", fix("sămi"))
-        assertEquals("ce am", fix("ceam", "Tocmai ", " tastat"))
-        assertNull(fix("ceam", "uite "))
-        assertNull(fix("Sami", "Salut, "))
-        assertNull(fix("Asa", "Salut, "))
-        assertNull(fix("ASA"))
-        assertNull(fix("asa", "tot ", "na"))
-        assertNull(fix("asa", "https://exemplu.ro/"))
+    @Test
+    fun `Romanian accents at Space follow language and adjective contexts`() {
+        assertEquals("setată", boundaryFix("setata", "limba era "))
+        assertEquals("Setată", boundaryFix("Setata"))
+        assertEquals("română", boundaryFix("romana", "limba era setată pe "))
+        assertEquals("română", boundaryFix("romana", "în "))
+        assertEquals("română", boundaryFix("romana", "limba "))
+        assertEquals("corectă", boundaryFix("corecta", "nu este "))
+        assertEquals("corectă", boundaryFix("corecta", "varianta "))
+        assertNull(boundaryFix("corecta", "pentru a "))
+        assertNull(boundaryFix("corecta", "el ", " temele"))
+        assertNull(boundaryFix("romana"))
+        assertNull(boundaryFix("româna", "vorbesc "))
+        assertNull(boundaryFix("romană", "limba "))
+        assertNull(boundaryFix("romana", "limba\n"))
     }
 
     @Test

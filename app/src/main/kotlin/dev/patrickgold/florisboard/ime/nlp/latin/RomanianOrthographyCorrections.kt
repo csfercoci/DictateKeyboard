@@ -98,16 +98,25 @@ internal object RomanianOrthographyCorrections {
                 "Așa".takeIf { previous in sentenceEndings || previous == null && content.offset == 0 }
             }
             "sami", "sămi" -> "să-mi"
-            "ceam" -> {
-                val previous = WordRun.trailingContextWord(before.trimEnd(), keepInternalHyphens = true)
-                "ce am".takeIf { previous.equals("tocmai", ignoreCase = true) }
-            }
+            "setata" -> "setată"
+            "Setata" -> "Setată"
+            "romana" -> "română".takeIf { precedingKey(before) in languageContexts }
+            "corecta" -> "corectă".takeIf { precedingKey(before) in adjectiveContexts }
+            "ceam" -> "ce am".takeIf { precedingKey(before) == "tocmai" }
             else -> null
         }
     }
 
-    private val boundarySpellings = setOf("asa", "Asa", "sami", "sămi", "ceam")
+    private fun precedingKey(before: String): String =
+        DictFold.foldKey("ro", WordRun.trailingContextWord(before.substringAfterLast('\n').trimEnd(), keepInternalHyphens = true))
+
+    private val boundarySpellings = setOf("asa", "Asa", "sami", "sămi", "setata", "Setata", "romana", "corecta", "ceam")
     private val sentenceEndings = setOf('.', '!', '?', '…')
+
+    // In a language setting, pe română is common. Keep the articulated româna and romană
+    // wherever their accents have already been supplied. After a or a subject, corecta may be a verb.
+    private val languageContexts = setOf("limba", "pe", "in", "vorbesc", "vorbim", "scriu", "scriem")
+    private val adjectiveContexts = setOf("e", "este", "era", "forma", "varianta", "scrierea", "versiunea")
 
     /** Preserve local spellings and respect other keyboard languages for ordinary corrections. */
     inline fun allowsAutoCommit(
