@@ -56,10 +56,38 @@ class RomanianAccentsTest {
         assertEquals("fă-mi", RomanianOrthographyCorrections.correction("fami"))
         assertEquals("fă-ți", RomanianOrthographyCorrections.correction("fati"))
         assertEquals("ăla", RomanianOrthographyCorrections.correction("ala"))
-        assertEquals(RomanianAccents.FREQ, RomanianOrthographyCorrections.frequencyOf("fă-mi"))
         assertEquals("fă-mi", RomanianOrthographyCorrections.correction("FAMI"))
         assertNull(RomanianOrthographyCorrections.correction("familie"))
         assertNull(RomanianOrthographyCorrections.correction("fata"))
+    }
+
+    @Test
+    fun `missing clitic hyphens are corrected with or without diacritics`() {
+        val correct = RomanianOrthographyCorrections::correction
+        assertEquals("să-ți", correct("sati"))
+        assertEquals("să-ți", correct("săți"))
+        assertEquals("să-mi", correct("sami"))
+        assertEquals("să-și", correct("săsi"))
+        assertEquals("dă-mi", correct("dami"))
+        assertEquals("lasă-mă", correct("lasama"))
+        assertEquals("mi-ai", correct("miai"))
+        assertNull(correct("să-mi"))
+        assertNull(correct("șati"))
+        assertNull(correct("sau"))
+        assertNull(correct("dai"))
+        assertNull(correct("neam"))
+    }
+
+    @Test
+    fun `automatic hyphen fixes respect the original spelling in the dictionary`() {
+        val canReplace = RomanianOrthographyCorrections::allowsAutoCommit
+        val names = listOf("Sami")
+        assertTrue(canReplace("sati", "să-ți", emptyList()))
+        assertTrue(canReplace("sami", "să-mi", names))
+        assertFalse(canReplace("Sami", "să-mi", names))
+        assertFalse(canReplace("SAMI", "să-mi", names))
+        assertFalse(canReplace("sami", "să-mi", listOf("sami")))
+        assertFalse(canReplace("ala", "ăla", emptyList()))
     }
 
     @Test

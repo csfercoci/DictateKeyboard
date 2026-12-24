@@ -16,17 +16,26 @@
 
 package dev.patrickgold.florisboard.ime.nlp.latin
 
-/** Exact Romanian spellings that the corpus cannot safely infer from character distance alone. */
+/** Common clitic forms people type without a hyphen, and exact Romanian accent fixes. */
 internal object RomanianOrthographyCorrections {
-    private val fixes = mapOf(
-        "fami" to "fă-mi",
-        "fati" to "fă-ți",
-        // Both spellings occur in the corpus, but standard Romanian writes the demonstrative with ă.
-        "ala" to "ăla",
-    )
+    private val fixes = listOf(
+        "fă-mi", "fă-ți",
+        "să-mi", "să-ți", "să-și",
+        "dă-mi", "du-te", "spune-mi", "lasă-mă", "arată-mi", "ajută-mă", "iartă-mă",
+        "mi-ai", "ți-ai", "și-a", "n-am",
+        // Colloquial demonstrative. Both spellings occur in the corpus.
+        "ăla",
+    ).associateBy { DictFold.foldKey("ro", it.replace("-", "")) }
 
-    fun correction(word: String): String? = fixes[word.lowercase()]
+    fun correction(word: String): String? {
+        val fixed = fixes[DictFold.foldKey("ro", word)] ?: return null
+        return fixed.takeIf {
+            !word.equals(it, ignoreCase = true) && AccentRestoration.keepsTypedAccents(word, it.replace("-", ""))
+        }
+    }
 
-    /** Keep a curated suggestion visible even when the corpus has no frequency for its hyphenated form. */
-    fun frequencyOf(form: String): Int = if (form in fixes.values) RomanianAccents.FREQ else 0
+    /** Keep dictionary words and proper names such as Sami when their spelling and case match. */
+    fun allowsAutoCommit(word: String, fixed: String, dictionaryForms: List<String>): Boolean =
+        '-' in fixed && word.drop(1).none { it.isUpperCase() } &&
+            dictionaryForms.none { it.equals(word, ignoreCase = it.first().isLowerCase()) }
 }

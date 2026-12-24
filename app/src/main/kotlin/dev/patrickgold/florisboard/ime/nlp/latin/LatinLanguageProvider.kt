@@ -1513,6 +1513,29 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // one letter away from `hello`. The people who turn it off are the ones who fix by tapping.
         val autoCorrectOn = prefs.suggestion.autoCorrect.get()
 
+        // Exact fixes can insert both a hyphen and accents, even if the finished form lacks corpus
+        // counts. Keep the original tappable and leave room for prefix completions such as fami → familie.
+        val romanianFix = if (index.lang == "ro") {
+            RomanianOrthographyCorrections.correction(word)?.takeUnless { isUsersOwnSpelling(word, subtype) }
+        } else {
+            null
+        }
+        if (romanianFix != null) {
+            val lower = word.lowercase()
+            val fixed = if (word.all { it.isUpperCase() }) romanianFix.uppercase() else cased(romanianFix)
+            out[lower] = WordSuggestionCandidate(
+                text = word, confidence = 1.0, isEligibleForAutoCommit = false, sourceProvider = this,
+            )
+            out[fixed.lowercase()] = WordSuggestionCandidate(
+                text = fixed,
+                confidence = (index.freq[index.fold(romanianFix)] ?: RomanianAccents.FREQ) / 255.0,
+                isEligibleForAutoCommit = autoCorrectOn &&
+                    RomanianOrthographyCorrections.allowsAutoCommit(word, romanianFix, index.formsOf(index.fold(word))) &&
+                    !isWordInAnotherLanguage(word, subtype),
+                sourceProvider = this,
+            )
+        }
+
         // German umlaut/ß restoration (issue #219) runs FIRST, so the correct spelling leads the strip and a
         // non-word is auto-committed even when the ASCII form prefixes real words (fur→für). Because this
         // fills [out], the generic edit-distance autocorrect below stands aside for these words, so a plain
@@ -1578,7 +1601,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // Length 2 rather than the 3 the German and apostrophe blocks use: Arabic's most-written words are
         // two letters (من، في، ما), and فى → في is exactly the fix being asked for. It suits French as
         // well — ca → ça is worth having, while ou and a are real words and never reach here.
-        if (DictFold.hasNonTrivialFold(index.lang) && word.length >= 2) {
+        if (romanianFix == null && DictFold.hasNonTrivialFold(index.lang) && word.length >= 2) {
             val key = index.fold(word)
             val forms = index.formsOf(key)
             // What the previous word says about the accents (issue #451), for the languages where that
@@ -1764,7 +1787,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // Deliberately hangs off the existing "Auto-capitalization" preference rather than adding its own:
         // anyone who types in all-lowercase on purpose has already turned that off, since it would otherwise
         // capitalise every sentence start too.
-        if (prefs.correction.autoCapitalization.get() && word.length >= 2 && word.none { it.isUpperCase() }) {
+        if (romanianFix == null && prefs.correction.autoCapitalization.get() &&
+            word.length >= 2 && word.none { it.isUpperCase() }
+        ) {
             val lower = index.fold(word)
             val canonical = index.canonical[lower]
             if (canonical != null && canonical.first().isUpperCase() && canonical != word &&
@@ -1805,11 +1830,10 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // A curated Romanian spelling counts as known even where the dictionary does not carry it (see
         // [RomanianAccents]): typed `deși` is no typo to fix.
         val isKnown = isKnownWord(word, subtype) || RomanianAccents.isCuratedSpelling(word)
-        val explicitRomanianFix = if (index.lang == "ro") RomanianOrthographyCorrections.correction(word) else null
         // Whether this word is a candidate for a spelling fix at all. One value rather than the same
         // conditions written twice, because the block that corrects and the slots reserved *for* correcting
         // have to agree — the digit rule (issue #309) was easy to add to one of them and forget in the other.
-        val mayCorrect = (!isKnown || explicitRomanianFix != null) && word.length >= 3 && isDictionaryJudgeable(word)
+        val mayCorrect = romanianFix == null && !isKnown && word.length >= 3 && isDictionaryJudgeable(word)
         // Reserve a few slots for edit-distance corrections so a typo's fix isn't crowded out by prefix
         // completions of that typo (issue #212). Only when we'd actually correct.
         val completionCap = if (mayCorrect) {
@@ -2134,9 +2158,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             )
             val distance1Empty = stringReading.distance1Empty
             val corrections = CorrectionReaders.merge(
-                // Exact Romanian clitic and accent fixes lead the tap/string readers when their complete
-                // typed form matches. They remain tap suggestions, since the spelling alone has no tap evidence.
-                touch = listOfNotNull(explicitRomanianFix) + touchCorrections?.words.orEmpty(),
+                touch = touchCorrections?.words.orEmpty(),
                 text = stringReading.words.map { index.canonical[it] ?: it },
                 maxCount = CORRECTION_MAX,
             )
@@ -2203,7 +2225,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             val lead = corrections.firstOrNull()
             offers.forEach { correction ->
                 val text = cased(correction)
-                val freq = index.freq[index.fold(correction)] ?: RomanianOrthographyCorrections.frequencyOf(correction)
+                val freq = index.freq[index.fold(correction)] ?: 0
                 out.putIfAbsent(
                     text.lowercase(),
                     WordSuggestionCandidate(
