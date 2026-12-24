@@ -18,24 +18,65 @@ package dev.patrickgold.florisboard.ime.nlp.latin
 
 /** Common clitic forms people type without a hyphen, and exact Romanian accent fixes. */
 internal object RomanianOrthographyCorrections {
-    private val fixes = listOf(
-        "fă-mi", "fă-ți",
-        "să-mi", "să-ți", "să-și",
-        "dă-mi", "du-te", "spune-mi", "lasă-mă", "arată-mi", "ajută-mă", "iartă-mă",
-        "mi-ai", "ți-ai", "și-a", "n-am",
-        // Colloquial demonstrative. Both spellings occur in the corpus.
-        "ăla",
+    private val exceptions = listOf(
+        // These imperatives are absent from the bundled dictionary.
+        "fă-mi", "arată-mi",
+        // Surface a choice even when Sami, sași or ala are in the dictionary.
+        "să-mi", "să-și", "ăla",
     ).associateBy { DictFold.foldKey("ro", it.replace("-", "")) }
 
-    fun correction(word: String): String? {
-        val fixed = fixes[DictFold.foldKey("ro", word)] ?: return null
-        return fixed.takeIf {
-            !word.equals(it, ignoreCase = true) && AccentRestoration.keepsTypedAccents(word, it.replace("-", ""))
+    private val pronounEndings = listOf("mi", "ți", "i", "l", "o", "mă", "te", "ne", "le", "vă", "și")
+        .groupBy { DictFold.foldKey("ro", it) }
+
+    // Common patterns for contractions and clitics. The dictionary must attest each generated
+    // spelling. This admits mi-am or dintr-o without splitting arbitrary words at a matching suffix.
+    private val combinations = buildList {
+        val articles = listOf("o", "un")
+        for (prefix in listOf("într", "dintr", "printr")) {
+            for (article in articles) add("$prefix-$article")
         }
+        for (pronoun in listOf("mi", "ți", "și", "i", "l")) add("să-$pronoun")
+        add("s-o")
+
+        val auxiliaries = listOf("am", "ai", "a", "ați", "au", "aș", "ar")
+        for (left in listOf("i", "l", "le", "m", "mi", "n", "ne", "te", "ți", "v")) {
+            for (auxiliary in auxiliaries) add("$left-$auxiliary")
+        }
+        addAll(listOf("s-a", "s-au", "s-ar", "și-a", "și-au", "și-ar"))
+
+        for (verb in listOf("are", "avem", "aveți", "avea", "aveam", "aveau", "o")) add("n-$verb")
+        for (shortForm in listOf("i", "l", "mi", "ți", "și", "s")) add("nu-$shortForm")
+    }.groupBy { DictFold.foldKey("ro", it.replace("-", "")) }
+
+    fun correction(word: String, formsOf: (String) -> List<String> = { emptyList() }): String? {
+        val key = DictFold.foldKey("ro", word)
+        fun preservesAccents(fixed: String) =
+            !word.equals(fixed, ignoreCase = true) && AccentRestoration.keepsTypedAccents(word, fixed.replace("-", ""))
+
+        exceptions[key]?.let { return it.takeIf(::preservesAccents) }
+
+        // Bare forms like sau, la and dați can be correct even after losing their diacritics.
+        if (key.length < 3 || formsOf(key).isNotEmpty()) return null
+        val attested = buildSet {
+            for (fixed in combinations[key].orEmpty()) {
+                if (fixed in formsOf(DictFold.foldKey("ro", fixed))) add(fixed)
+            }
+            // A clitic can follow many different verbs. Try the small set of pronoun endings
+            // against the dictionary rather than keeping a separate list of verbs.
+            for ((ending, spellings) in pronounEndings) {
+                val stemLength = key.length - ending.length
+                if (stemLength < 2 || !key.endsWith(ending)) continue
+                val withHyphen = key.substring(0, stemLength) + "-" + ending
+                for (attestedForm in formsOf(withHyphen)) {
+                    if (attestedForm.substringAfter('-') in spellings) add(attestedForm)
+                }
+            }
+        }
+        return attested.singleOrNull(::preservesAccents)
     }
 
-    /** Keep dictionary words and proper names such as Sami when their spelling and case match. */
+    /** Preserve dictionary words, proper names and the common loanword intro on Space. */
     fun allowsAutoCommit(word: String, fixed: String, dictionaryForms: List<String>): Boolean =
-        '-' in fixed && word.drop(1).none { it.isUpperCase() } &&
-            dictionaryForms.none { it.equals(word, ignoreCase = it.first().isLowerCase()) }
+        '-' in fixed && !word.equals("intro", ignoreCase = true) && word.drop(1).none { it.isUpperCase() } &&
+            dictionaryForms.none { it.first().isLowerCase() || it == word }
 }

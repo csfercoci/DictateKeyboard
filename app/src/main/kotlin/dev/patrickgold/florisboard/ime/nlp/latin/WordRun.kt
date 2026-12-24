@@ -66,6 +66,21 @@ object WordRun {
     /** Longest run we glue together. Matches [TouchTrace]'s cap: beyond it nothing can be learned anyway. */
     const val MAX_LENGTH = 48
 
+    /** Last completed word for corpus lookup. Romanian tables keep forms like să-mi in one token. */
+    internal fun trailingContextWord(text: String, keepInternalHyphens: Boolean): String {
+        var start = text.length
+        while (start > 0) {
+            val i = start - 1
+            val ch = text[i]
+            val internalHyphen = keepInternalHyphens && ch == '-' &&
+                i > 0 && start < text.length &&
+                DictFold.isWordChar(text[i - 1]) && DictFold.isWordChar(text[start])
+            if (!DictFold.isWordChar(ch) && ch != '\'' && !internalHyphen) break
+            start = i
+        }
+        return text.substring(start)
+    }
+
     /** The shortest thing that can pass for a domain suffix: `.de`, `.co`. */
     private const val MIN_TLD_LENGTH = 2
 

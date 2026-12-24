@@ -592,7 +592,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         val out = ArrayList<String>(n)
         while (out.size < n) {
             before = before.trimEnd()
-            val word = before.takeLastWhile { DictFold.isWordChar(it) || it == '\'' }
+            val word = WordRun.trailingContextWord(before, keepInternalHyphens = index.lang == "ro")
             if (word.isEmpty()) break
             before = before.dropLast(word.length)
             val folded = index.fold(word)
@@ -1516,7 +1516,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // Exact fixes can insert both a hyphen and accents, even if the finished form lacks corpus
         // counts. Keep the original tappable and leave room for prefix completions such as fami → familie.
         val romanianFix = if (index.lang == "ro") {
-            RomanianOrthographyCorrections.correction(word)?.takeUnless { isUsersOwnSpelling(word, subtype) }
+            RomanianOrthographyCorrections.correction(word, index::formsOf)
+                ?.takeUnless { isUsersOwnSpelling(word, subtype) }
         } else {
             null
         }

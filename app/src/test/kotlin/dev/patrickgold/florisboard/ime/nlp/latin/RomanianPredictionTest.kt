@@ -64,6 +64,25 @@ class RomanianPredictionTest {
     }
 
     @Test
+    fun `Romanian context retains internal hyphens used by the bundled corpus`() {
+        fun fold(text: String) = DictFold.foldKey("ro", text)
+        fun lastWord(text: String) = WordRun.trailingContextWord(text, keepInternalHyphens = true)
+        val pairs = NgramIndex.parse(EvalKeyboard.dictFile("ro_bigrams.txt").readText(), ::fold)
+        val triples = NgramIndex.parse(EvalKeyboard.dictFile("ro_trigrams.txt").readText(), ::fold)
+
+        assertEquals("să-mi", lastWord("vreau să-mi"))
+        assertEquals("du-te", lastWord("apoi du-te"))
+        assertEquals("te", lastWord("du--te"))
+        assertEquals("", lastWord("te-"))
+        assertEquals("", lastWord("du-te."))
+        assertEquals("te", WordRun.trailingContextWord("du-te", keepInternalHyphens = false))
+        assertTrue("la" in pairs.topContinuations(fold(lastWord("apoi du-te")), 6))
+        val first = lastWord("ca")
+        val second = lastWord("ca să-mi")
+        assertTrue(triples.topContinuations(fold("$first $second"), 6).isNotEmpty())
+    }
+
+    @Test
     fun `greetings only lead at the beginning of a clause`() {
         assertEquals(listOf("dimineața", "ziua", "seara"), RomanianPhrases.suggestions(listOf("buna")).values.toList())
         assertTrue(RomanianPhrases.suggestions(listOf("cea", "mai", "buna")).isEmpty())

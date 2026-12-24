@@ -23,6 +23,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RomanianAccentsTest {
+    private val formsByKey by lazy {
+        EvalKeyboard.readDict("ro.json").keys.groupBy { DictFold.foldKey("ro", it) }
+    }
+
+    private fun correct(word: String) =
+        RomanianOrthographyCorrections.correction(word) { formsByKey[it].orEmpty() }
+
     @Test
     fun `the spellings it restores are the accented ones`() {
         assertEquals("și", RomanianAccents.spellingOf("si"))
@@ -53,17 +60,16 @@ class RomanianAccentsTest {
 
     @Test
     fun `exact Romanian clitic and demonstrative spellings are curated`() {
-        assertEquals("fă-mi", RomanianOrthographyCorrections.correction("fami"))
-        assertEquals("fă-ți", RomanianOrthographyCorrections.correction("fati"))
-        assertEquals("ăla", RomanianOrthographyCorrections.correction("ala"))
-        assertEquals("fă-mi", RomanianOrthographyCorrections.correction("FAMI"))
-        assertNull(RomanianOrthographyCorrections.correction("familie"))
-        assertNull(RomanianOrthographyCorrections.correction("fata"))
+        assertEquals("fă-mi", correct("fami"))
+        assertEquals("fă-ți", correct("fati"))
+        assertEquals("ăla", correct("ala"))
+        assertEquals("fă-mi", correct("FAMI"))
+        assertNull(correct("familie"))
+        assertNull(correct("fata"))
     }
 
     @Test
     fun `missing clitic hyphens are corrected with or without diacritics`() {
-        val correct = RomanianOrthographyCorrections::correction
         assertEquals("să-ți", correct("sati"))
         assertEquals("să-ți", correct("săți"))
         assertEquals("să-mi", correct("sami"))
@@ -76,6 +82,27 @@ class RomanianAccentsTest {
         assertNull(correct("sau"))
         assertNull(correct("dai"))
         assertNull(correct("neam"))
+    }
+
+    @Test
+    fun `grammatical patterns use the bundled dictionary and preserve colliding words`() {
+        assertEquals("mi-am", correct("miam"))
+        assertEquals("le-a", correct("lea"))
+        assertEquals("n-are", correct("nare"))
+        assertEquals("întoarce-te", correct("intoarcete"))
+        assertEquals("pregătește-te", correct("pregatestete"))
+        assertNull(correct("ridicate"))
+        assertNull(correct("nul"))
+        assertEquals("dintr-o", correct("dintro"))
+        assertEquals("într-un", correct("intrun"))
+        assertEquals("printr-o", correct("printro"))
+        assertEquals("într-o", correct("intro"))
+        assertFalse(RomanianOrthographyCorrections.allowsAutoCommit("intro", "într-o", emptyList()))
+        assertNull(correct("sai"))
+        assertNull(correct("dati"))
+        assertNull(correct("sau"))
+        assertNull(correct("familie"))
+        assertNull(RomanianOrthographyCorrections.correction("intrun"))
     }
 
     @Test
